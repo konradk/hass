@@ -1,7 +1,9 @@
 import QtQuick
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "controls"
+import "Model.js" as Model
 
 // One device in the panel list, shaped after bluetooth/Panel.qml's DeviceRow.
 // The switch handles its own click, so on an expandable row the body is free
@@ -47,7 +49,7 @@ CursorSurface {
     return expansion.item.activateSelector(index)
   }
 
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property string family: bar ? bar.fontFamily : Style.font.family
   readonly property color dim: Qt.darker(fg, 1.4)
   readonly property color inactive: Qt.darker(fg, 1.5)
@@ -71,7 +73,7 @@ CursorSurface {
     switch (control) {
     case "toggle": return isOn ? "Turn off" : "Turn on"
     case "lock": return isOn ? "Unlock" : "Lock"
-    case "activate": return "Activate"
+    case "activate": return Model.activateLabel(row.entity)
     default: return ""
     }
   }

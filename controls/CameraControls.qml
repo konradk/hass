@@ -1,6 +1,7 @@
 import QtQuick
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "../Model.js" as Model
 
 // Live video for a camera that can stream, snapshots for one that cannot.
@@ -14,7 +15,7 @@ Item {
   property var entity: null
   property QtObject bar: null
 
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property string family: bar ? bar.fontFamily : Style.font.family
   readonly property int snapshotInterval: 5000
   readonly property int streamRetryInterval: 30000
@@ -134,7 +135,7 @@ Item {
       anchors.margins: Style.spacing.md
       visible: control.live
       text: "● LIVE"
-      color: Color.urgent
+      color: Commons.Color.urgent
       font.family: control.family
       font.pixelSize: Style.font.caption
       font.bold: true
