@@ -41,6 +41,11 @@ Commands (stdin)
         Assistant itself — it would otherwise honour proxy variables and its
         own TLS policy. The long-lived token is not used for stream requests;
         Home Assistant's short-lived stream token stays in the bridge too.
+        A camera whose integration serves its own live session (see
+        DIRECT_STREAMS) plays that instead of Home Assistant's stream worker,
+        which keeps it seconds closer to the camera; any failure there falls
+        back to camera/stream. Playback starts on the next segment the camera
+        publishes, not on one that is already seconds old.
     {"op":"refresh"}       re-request the full state snapshot
     {"op":"registries"}    re-request area/entity/device registries
     {"op":"shutdown"}
@@ -65,6 +70,7 @@ Events (stdout)
         is deleted when the bridge exits.
     {"ev":"stream","entity_id":"camera.x","ok":true,
      "url":"http://127.0.0.1:<port>/<secret>/master_playlist.m3u8"}
+        (or .../<secret>/index.m3u8 for a direct session)
         or "ok":false with "error"; the shell then falls back to snapshots.
         A stream closes on stream_stop, on any reconnect, or after
         STREAM_IDLE_TIMEOUT without a request.
@@ -175,6 +181,20 @@ HLS_URL = re.compile(r"/api/hls/[A-Za-z0-9_-]+/master_playlist\.m3u8")
 STREAM_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*")
 STREAM_QUERY = re.compile(r"[A-Za-z0-9_=&.-]*")
 MAX_PLAYLIST_SIZE = 1024 * 1024
+# The first media playlist is held until the camera publishes its next
+# segment: at most one target duration plus the slack, never past the cap.
+# An upstream that answers at once is asked again this often.
+FRESH_SEGMENT_SLACK = 1.5
+FRESH_SEGMENT_MAX_WAIT = 8.0
+FRESH_SEGMENT_POLL = 0.25
+# Integrations that hand out their own live HLS session for a camera, by
+# entity registry platform. Home Assistant's stream worker remuxes a camera
+# into ~2 s segments and can only finish the last one when the camera's next
+# segment arrives, which leaves the picture seconds behind the camera's own
+# app; these sessions relay the camera's HLS as it is. Their playlist and
+# segments are authorized by the session's path token alone.
+DIRECT_STREAMS = {"ufanet_intercom": "ufanet_intercom/live_stream"}
+DIRECT_STREAM_URL = re.compile(r"/api/ufanet_intercom/play/[A-Za-z0-9_-]+/index\.m3u8")
 SNAPSHOT_DIR_PREFIX = "hass-snapshots-"
 SNAPSHOT_DIR = re.compile(r"hass-snapshots-(\d+)-")
 
@@ -792,6 +812,29 @@ def live_edge_playlist(text):
     return "\n".join(out) + "\n"
 
 
+def playlist_newest_sequence(text):
+    """Media sequence number of a playlist's newest segment, or None."""
+    sequence, segments = 0, 0
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            value = line.split(":", 1)[1].strip()
+            if value.isdigit():
+                sequence = int(value)
+        elif line and not line.startswith("#"):
+            segments += 1
+    return sequence + segments - 1 if segments else None
+
+
+def playlist_target_duration(text):
+    for line in text.splitlines():
+        if line.startswith("#EXT-X-TARGETDURATION:"):
+            value = line.split(":", 1)[1].strip()
+            if value.isdigit():
+                return int(value)
+    return None
+
+
 def read_playlist(response):
     """The decoded body of a playlist response, or None if unusable."""
     raw = response.read(MAX_PLAYLIST_SIZE + 1)
@@ -903,6 +946,51 @@ class StreamRelay:
                 return dict(session)
         return None
 
+    def await_fresh_segment(self, session, upstream_path, text):
+        """The first playlist, held until the camera publishes a new segment.
+
+        A live playlist's newest segment is anywhere from brand new to a whole
+        segment old when it is fetched, and the player keeps whatever delay it
+        starts with: with 4 s segments, up to 4 s more than the camera's own
+        app. Starting on a segment the moment it appears puts playback as
+        close to the camera as the stream allows, every time, for up to one
+        segment of extra start-up that the snapshot covers. A stream that
+        publishes nothing new in time starts on the newest segment it has.
+        """
+        newest = playlist_newest_sequence(text)
+        if newest is None:
+            return text
+        wait = (playlist_target_duration(text) or 2) + FRESH_SEGMENT_SLACK
+        deadline = now() + min(wait, FRESH_SEGMENT_MAX_WAIT)
+        while True:
+            remaining = deadline - now()
+            if remaining <= 0:
+                return text
+            asked = now()
+            try:
+                conn, response = open_upstream(
+                    session["http_base"], upstream_path, self.verify_tls,
+                    remaining, {"Accept": "*/*"})
+            except Exception:
+                return text
+            try:
+                fresh = read_playlist(response) if response.status == 200 else None
+            except Exception:
+                fresh = None
+            finally:
+                conn.close()
+            if fresh is None:
+                return text
+            text = fresh
+            sequence = playlist_newest_sequence(fresh)
+            if sequence is not None and sequence > newest:
+                return fresh
+            # Home Assistant's own playlists answer at once; a direct session
+            # holds the request until its next segment instead.
+            pause = min(FRESH_SEGMENT_POLL - (now() - asked), deadline - now())
+            if pause > 0:
+                time.sleep(pause)
+
     def handle(self, request):
         target = request.path
         path, _, query = target.partition("?")
@@ -931,6 +1019,7 @@ class StreamRelay:
                 if text is None:
                     request.send_error(502)
                     return
+                text = self.await_fresh_segment(session, upstream_path, text)
                 # Sent decoded either way; a playlist too short to cut stays whole.
                 body = (live_edge_playlist(text) or text).encode("utf-8")
                 request.send_response(200)
@@ -1268,15 +1357,42 @@ class Bridge:
                 or self.http_base is None:
             self.stream_failed(entity_id, "Not connected to Home Assistant.")
             return
+        command = DIRECT_STREAMS.get(self.entity_platform(entity_id))
+        if command is not None and self.request(
+                "camera_direct_stream", {"type": command, "entity_id": entity_id},
+                entity_id=entity_id) is not None:
+            return
+        self.request_ha_stream(entity_id)
+
+    def request_ha_stream(self, entity_id):
         if self.request("camera_stream", {"type": "camera/stream",
                                           "entity_id": entity_id,
                                           "format": "hls"},
                         entity_id=entity_id) is None:
             self.stream_failed(entity_id, "Not connected to Home Assistant.")
 
-    def finish_stream(self, entity_id, result):
+    def entity_platform(self, entity_id):
+        for entry in self.registry.get("entity_registry") or []:
+            if isinstance(entry, dict) and entry.get("entity_id") == entity_id:
+                platform = entry.get("platform")
+                return platform if isinstance(platform, str) else None
+        return None
+
+    def direct_stream_unavailable(self, entity_id, reason):
+        self.log("warn", "%s: no direct live session (%s), using Home Assistant's "
+                 "stream" % (entity_id, self.safe_error(reason)))
+        self.request_ha_stream(entity_id)
+
+    def finish_direct_stream(self, entity_id, result):
         url = result.get("url") if isinstance(result, dict) else None
-        if not isinstance(url, str) or not HLS_URL.fullmatch(url):
+        if not isinstance(url, str) or not DIRECT_STREAM_URL.fullmatch(url):
+            self.direct_stream_unavailable(entity_id, "unusable session URL")
+            return
+        self.finish_stream(entity_id, result, DIRECT_STREAM_URL)
+
+    def finish_stream(self, entity_id, result, pattern=HLS_URL):
+        url = result.get("url") if isinstance(result, dict) else None
+        if not isinstance(url, str) or not pattern.fullmatch(url):
             self.stream_failed(entity_id, "Home Assistant returned no usable stream.")
             return
         local = self.relay.open(entity_id, self.http_base, url, self.generation)
@@ -1483,6 +1599,8 @@ class Bridge:
             elif kind == "camera_stream":
                 self.stream_failed(pending["entity_id"],
                                    "Home Assistant did not start the stream in time.")
+            elif kind == "camera_direct_stream":
+                self.direct_stream_unavailable(pending["entity_id"], "timed out")
             elif kind in ("areas", "entity_registry", "device_registry"):
                 self.log("warn", "request %s (%s) timed out" % (msg_id, kind))
                 self.finish_registry_part(
@@ -1751,6 +1869,8 @@ class Bridge:
                 self.emit_result(tag, False, error)
             elif kind == "camera_stream":
                 self.stream_failed(pending["entity_id"], error)
+            elif kind == "camera_direct_stream":
+                self.direct_stream_unavailable(pending["entity_id"], error)
             elif kind in ("areas", "entity_registry", "device_registry"):
                 self.log("warn", "%s failed: %s" % (kind, self.safe_error(error)))
                 self.finish_registry_part(
@@ -1784,6 +1904,8 @@ class Bridge:
             self.finish_registry_part(kind, result, batch=pending.get("batch"))
         elif kind == "camera_stream":
             self.finish_stream(pending["entity_id"], result)
+        elif kind == "camera_direct_stream":
+            self.finish_direct_stream(pending["entity_id"], result)
         elif kind == "config":
             units = result.get("unit_system") if isinstance(result, dict) else {}
             units = units if isinstance(units, dict) else {}

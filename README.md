@@ -52,6 +52,14 @@ through a loopback-only server at a random path, so the media player never
 contacts Home Assistant directly and never sees a token. The stream stops when
 the row collapses or the panel closes. There is no audio.
 
+Playback starts on the next segment the camera publishes rather than one that
+is already seconds old, so it stays as close to the camera as the stream
+allows. A camera from the Ufanet intercom integration
+(`ufanet_intercom`, with its `ufanet_intercom/live_stream` command) plays the
+integration's own live session instead of Home Assistant's stream worker,
+which keeps it about as far behind as the Ufanet app (~4 s); without that
+command the camera falls back to Home Assistant's stream.
+
 ## Scripting
 
 The panel is reachable over the shell's IPC, so a device can go on a keybind:

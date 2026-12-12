@@ -126,7 +126,8 @@ class FakeHA:
                  camera_image=b"\xff\xd8fake-jpeg\xff\xd9",
                  camera_content_type="image/jpeg", camera_status=200,
                  camera_body=None, stream_fail=False, hls_files=None,
-                 hls_gzip=False):
+                 hls_gzip=False, registry_entities=None, live_stream=None,
+                 play_files=None):
         self.auth_mode = auth_mode
         self.drop_after = drop_after
         # Reject every call_service. Home Assistant does this for a service
@@ -163,9 +164,23 @@ class FakeHA:
             "segment/0.m4s": b"segment-bytes",
         })
         self.hls_requests = []
+        # A file given as a list is served in turn, one body per request, the
+        # last one repeating: a live playlist that grows between reloads.
+        self._served = {}
         # Home Assistant gzips HLS playlists whatever the client asked for.
         self.hls_gzip = hls_gzip
         self.stream_calls = []
+        # More entity registry entries, e.g. a camera with its platform.
+        self.registry_entities = list(registry_entities or [])
+        # ufanet_intercom/live_stream: None is an install without that
+        # integration ("unknown command"), "fail" refuses the camera, "ok"
+        # hands out /api/ufanet_intercom/play/<token>/index.m3u8 and serves
+        # play_files from there.
+        self.live_stream = live_stream
+        self.live_stream_calls = []
+        self.play_token = "playtoken456"
+        self.play_files = dict(play_files or {})
+        self.play_requests = []
         self.connections = 0
         self.states = [
             {"entity_id": "light.test", "state": "off",
@@ -224,6 +239,9 @@ class FakeHA:
             if path.startswith("/api/hls/"):
                 self._hls(conn, path, headers)
                 return
+            if path.startswith("/api/ufanet_intercom/play/"):
+                self._play(conn, path, headers)
+                return
             buf = handshake(conn, headers, rest)
             send_json(conn, {"type": "auth_required", "ha_version": "test"})
             handled = 0
@@ -260,11 +278,33 @@ class FakeHA:
             % (self.camera_status, reason, self.camera_content_type, len(body))
         ).encode() + body)
 
+    def _file(self, files, name):
+        body = files.get(name)
+        if isinstance(body, list):
+            served = self._served.get(name, 0)
+            self._served[name] = served + 1
+            body = body[min(served, len(body) - 1)]
+        return body
+
+    def _play(self, conn, path, headers):
+        self.play_requests.append((time.time(), path))
+        prefix = "/api/ufanet_intercom/play/%s/" % self.play_token
+        body = self._file(self.play_files, path[len(prefix):]) \
+            if path.startswith(prefix) else None
+        status = "200 OK" if body is not None else "404 Not Found"
+        body = body if body is not None else b"missing"
+        conn.sendall((
+            "HTTP/1.1 %s\r\n"
+            "Content-Type: application/vnd.apple.mpegurl\r\n"
+            "Content-Length: %d\r\n"
+            "Connection: close\r\n\r\n" % (status, len(body))
+        ).encode() + body)
+
     def _hls(self, conn, path, headers):
         self.hls_requests.append((path, headers.get("authorization", "")))
         prefix = "/api/hls/%s/" % self.stream_token
         name = path.split("?", 1)[0]
-        body = self.hls_files.get(name[len(prefix):]) \
+        body = self._file(self.hls_files, name[len(prefix):]) \
             if name.startswith(prefix) else None
         status = "200 OK" if body is not None else "404 Not Found"
         body = body if body is not None else b"missing"
@@ -340,7 +380,8 @@ class FakeHA:
                                  # place Home Assistant publishes them.
                                  "options": {"light": {"favorite_colors": [
                                      {"color_temp_kelvin": 2700},
-                                     {"rgb_color": [255, 110, 84]}]}}}]})
+                                     {"rgb_color": [255, 110, 84]}]}}}]
+                             + self.registry_entities})
         elif kind == "config/device_registry/list":
             send_json(conn, {"id": msg_id, "type": "result", "success": True,
                              "result": [{"id": "d1", "area_id": "a1"}]})
@@ -354,6 +395,16 @@ class FakeHA:
             send_json(conn, {"id": msg_id, "type": "result", "success": True,
                              "result": {"url": "/api/hls/%s/master_playlist.m3u8"
                                         % self.stream_token}})
+        elif kind == "ufanet_intercom/live_stream" and self.live_stream is not None:
+            self.live_stream_calls.append(msg)
+            if self.live_stream == "fail":
+                send_json(conn, {"id": msg_id, "type": "result", "success": False,
+                                 "error": {"code": "not_found",
+                                           "message": "not a Ufanet live camera"}})
+                return
+            send_json(conn, {"id": msg_id, "type": "result", "success": True,
+                             "result": {"url": "/api/ufanet_intercom/play/%s/index.m3u8"
+                                        % self.play_token}})
         elif kind == "call_service":
             self.calls.append(msg)
             if self.fail_calls:

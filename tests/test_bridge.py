@@ -1300,6 +1300,132 @@ def test_playlists_pass_through_once_playing():
         server.stop()
 
 
+# The same window one reload later, when the camera has published segment 9.
+LIVE_PLAYLIST_NEXT = LIVE_PLAYLIST + (
+    b"#EXT-X-PROGRAM-DATE-TIME:2026-10-12T10:46:35.967Z\n#EXTINF:2.001,\n"
+    b"./segment/9.m4s\n")
+
+
+def test_first_playlist_waits_for_a_fresh_segment():
+    print("stream: playback starts on the next segment the camera publishes")
+    files = {"master_playlist.m3u8": b"#EXTM3U\nplaylist.m3u8\n",
+             "playlist.m3u8": [LIVE_PLAYLIST, LIVE_PLAYLIST, LIVE_PLAYLIST_NEXT],
+             "segment/9.m4s": b"segment-9"}
+    server = FakeHA(hls_files=files)
+    bridge = connected_bridge(server)
+    try:
+        bridge.send({"op": "stream_start", "entity_id": "camera.front"})
+        url = (stream_event(bridge, "camera.front") or {}).get("url", "")
+        status, body = local_get(sibling(url, "playlist.m3u8"))
+        text = body.decode("utf-8", "replace")
+        check("starts on the segment published after the request",
+              status == 200 and "segment/9.m4s" in text
+              and "segment/8.m4s" not in text, text)
+        check("numbers it as that segment", "#EXT-X-MEDIA-SEQUENCE:9\n" in text, text)
+    finally:
+        bridge.stop()
+        server.stop()
+
+
+def test_waiting_for_a_fresh_segment_is_bounded():
+    print("stream: a camera that publishes nothing new still starts, on its newest")
+    server, bridge, url = live_stream()
+    try:
+        started = time.time()
+        status, body = local_get(sibling(url, "playlist.m3u8"))
+        elapsed = time.time() - started
+        text = body.decode("utf-8", "replace")
+        check("answers within about one target duration",
+              status == 200 and elapsed < 4.0, (status, round(elapsed, 2)))
+        check("with the newest segment there was",
+              "segment/8.m4s" in text and "segment/7.m4s" not in text, text)
+    finally:
+        bridge.stop()
+        server.stop()
+
+
+def ucams_playlist(newest, count=4):
+    """A UCAMS live window as the Ufanet integration serves it: 4 s segments."""
+    first = newest - count + 1
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:4",
+             "#EXT-X-MEDIA-SEQUENCE:%d" % first]
+    for seq in range(first, newest + 1):
+        lines += ["#EXTINF:4.000,", "%d.ts" % seq]
+    return ("\n".join(lines) + "\n").encode()
+
+
+UFANET_CAMERA = {"entity_id": "camera.door", "platform": "ufanet_intercom"}
+
+
+def registries_loaded(bridge):
+    check("registries arrive",
+          bridge.wait_for(lambda e: e["ev"] == "registries") is not None)
+
+
+def test_ufanet_camera_streams_without_the_ha_worker():
+    print("stream: a Ufanet camera plays the integration's own live session")
+    server = FakeHA(registry_entities=[UFANET_CAMERA], live_stream="ok",
+                    play_files={"index.m3u8": [ucams_playlist(9810),
+                                               ucams_playlist(9811)],
+                                "9811.ts": b"segment-9811"})
+    bridge = connected_bridge(server)
+    try:
+        registries_loaded(bridge)
+        bridge.send({"op": "stream_start", "entity_id": "camera.door"})
+        event = stream_event(bridge, "camera.door")
+        url = (event or {}).get("url", "")
+        check("reports a loopback stream",
+              event is not None and event.get("ok") is True
+              and url.startswith("http://127.0.0.1:"), event)
+        check("asks the integration for its live session",
+              [c.get("entity_id") for c in server.live_stream_calls] == ["camera.door"],
+              server.live_stream_calls)
+        check("does not start Home Assistant's stream worker",
+              server.stream_calls == [], server.stream_calls)
+        check("the session token does not reach the shell",
+              server.play_token not in json.dumps(bridge.snapshot()), url)
+        status, body = local_get(url)
+        text = body.decode("utf-8", "replace")
+        check("relays the session playlist, starting on a fresh segment",
+              status == 200 and "9811.ts" in text and "9810.ts" not in text
+              and "#EXT-X-MEDIA-SEQUENCE:9811\n" in text, (status, text))
+        status, body = local_get(sibling(url, "9811.ts"))
+        check("relays its segments", status == 200 and body == b"segment-9811",
+              (status, body))
+
+        bridge.send({"op": "stream_start", "entity_id": "camera.front"})
+        stream_event(bridge, "camera.front")
+        check("other cameras keep Home Assistant's stream",
+              [c.get("entity_id") for c in server.stream_calls] == ["camera.front"]
+              and len(server.live_stream_calls) == 1,
+              (server.stream_calls, server.live_stream_calls))
+    finally:
+        bridge.stop()
+        server.stop()
+
+
+def test_ufanet_camera_falls_back_to_the_ha_stream():
+    print("stream: without the integration's live session, Home Assistant's stream plays")
+    for mode in (None, "fail"):
+        server = FakeHA(registry_entities=[UFANET_CAMERA], live_stream=mode)
+        bridge = connected_bridge(server)
+        try:
+            registries_loaded(bridge)
+            bridge.send({"op": "stream_start", "entity_id": "camera.door"})
+            event = stream_event(bridge, "camera.door")
+            check("%s: still reports a stream" % (mode or "unknown command"),
+                  event is not None and event.get("ok") is True, event)
+            check("%s: from Home Assistant's stream" % (mode or "unknown command"),
+                  [c.get("entity_id") for c in server.stream_calls] == ["camera.door"],
+                  server.stream_calls)
+            status, _ = local_get((event or {}).get("url", ""))
+            check("%s: which is relayed" % (mode or "unknown command"),
+                  status == 200, status)
+        finally:
+            bridge.stop()
+            server.stop()
+
+
 def test_stream_relay_refuses_strangers():
     print("stream: the relay serves only its own secret path")
     server = FakeHA()
@@ -1475,6 +1601,10 @@ def main():
                  test_compressed_playlists_keep_their_encoding,
                  test_first_playlist_starts_at_the_live_edge,
                  test_playlists_pass_through_once_playing,
+                 test_first_playlist_waits_for_a_fresh_segment,
+                 test_waiting_for_a_fresh_segment_is_bounded,
+                 test_ufanet_camera_streams_without_the_ha_worker,
+                 test_ufanet_camera_falls_back_to_the_ha_stream,
                  test_stream_relay_refuses_strangers,
                  test_stopped_stream_is_gone,
                  test_reconfiguring_ends_streams,

@@ -26,9 +26,11 @@ Item {
     // No audioOutput: a panel row should not start talking.
     onSourceChanged: if (source.toString().length > 0) play()
     // Qt 6.10+: smaller buffers. Set from script so an older Qt still plays.
+    // The enum is scoped: PlaybackOptions.LowLatencyStreaming is undefined
+    // and silently leaves the default Playback intent in place.
     Component.onCompleted: {
       try {
-        playbackOptions.playbackIntent = PlaybackOptions.LowLatencyStreaming
+        playbackOptions.playbackIntent = PlaybackOptions.PlaybackIntent.LowLatencyStreaming
       } catch (e) {
       }
     }
