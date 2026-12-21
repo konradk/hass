@@ -6,6 +6,10 @@ Quickshell plugin for **Omarchy 4**. Pick the devices and toggle lights, adjust 
 
 > Not affiliated with or endorsed by the Home Assistant project.
 
+<p align="center">
+  <img src="preview.gif" width="420" alt="Home Assistant panel in demo mode: toggling devices from the keyboard, expanding the thermostat controls, and running a scene">
+</p>
+
 ## Screenshots
 
 | Tokyo Night | Catppuccin Latte |
