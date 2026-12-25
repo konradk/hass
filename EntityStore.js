@@ -203,3 +203,30 @@ function computeTabs(favorites, groupByArea, areaNames, entityArea) {
   }
   return grouped.length ? [favoritesTab].concat(grouped) : [favoritesTab]
 }
+
+// A view always keeps the same primary tab ID. Switching to tabs selects
+// its first section. Inline headings decorate rows without claiming a cursor
+// position or duplicating a control in the ListModel.
+function viewTabs(view) {
+  var groups = view.sections
+  if (groups.length && view.layout === "tabs") {
+    return groups.map(function(section, i) {
+      return {
+        id: view.id + (i ? ":" + i : ""), viewId: view.id,
+        title: section.title, entityIds: section.entityIds
+      }
+    })
+  }
+  var ids = []
+  var headings = dictionary()
+  groups.forEach(function(section) {
+    if (groups.length > 1 || section.title !== view.title) {
+      headings[section.entityIds[0]] = section.title
+    }
+    ids = ids.concat(section.entityIds)
+  })
+  return [{
+    id: view.id, viewId: view.id, title: view.title,
+    entityIds: groups.length ? ids : view.entityIds, headings: headings
+  }]
+}

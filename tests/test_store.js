@@ -123,6 +123,23 @@ eq("flat mode doesn't depend on registry readiness",
    Store.computeTabs(["light.a"], false, {}, {}),
    [{ id: "favorites", title: "Favorites", entityIds: ["light.a"] }]);
 
+const homeView = { id: "view:mobile:home", title: "Home",
+  entityIds: ["light.a", "sensor.b", "switch.c"],
+  sections: [{ title: "Lights", entityIds: ["light.a", "switch.c"] },
+             { title: "Weather", entityIds: ["sensor.b"] }] };
+const inline = Store.viewTabs(homeView);
+eq("inline view keeps sections together", inline.map(t => [t.id, t.title, t.entityIds]),
+   [[homeView.id, "Home", ["light.a", "switch.c", "sensor.b"]]]);
+eq("inline labels do not add fake entities", inline[0].headings,
+   { "light.a": "Lights", "sensor.b": "Weather" });
+const split = Store.viewTabs({ ...homeView, layout: "tabs" });
+eq("sections become navigable tabs without losing the source identity",
+   split.map(t => [t.id, t.title, t.entityIds, t.viewId]),
+   [[homeView.id, "Lights", ["light.a", "switch.c"], homeView.id],
+    [homeView.id + ":1", "Weather", ["sensor.b"], homeView.id]]);
+eq("views with no sections still render", Store.viewTabs({
+    ...homeView, layout: "tabs", sections: [] })[0].entityIds, homeView.entityIds);
+
 console.log();
 if (failures) {
   console.log(`FAILED: ${failures} of ${checks} checks`);

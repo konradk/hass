@@ -50,6 +50,8 @@ eq("typed values are normalized", parsed.config, {
   demoPinnedRoomReadings: [],
   panelOrder: ["light.a"],
   demoPanelOrder: [],
+  views: [],
+  demoViews: [],
   groupByArea: false,
   showEntityIcons: false,
   showPanelPinOnHover: true,
@@ -107,6 +109,90 @@ eq("unknown and secret keys are dropped", merged.token, undefined);
 eq("serialized config has one trailing newline",
    Config.serialize(merged).endsWith("}\n"), true);
 eq("serialized config contains no token", Config.serialize(merged).includes("token"), false);
+
+const view = {
+  urlPath: "wall-panel", path: "home", title: "Home",
+  entityIds: ["light.b", "switch.a"]
+};
+const hostile = { ...view, id: "favorites", title: "<img src='x'>\nTest",
+  entityIds: ["light.b", "wrong", "light.b", "switch.a", "room_reading:123", null],
+  token: "secret", cards: [{ type: "custom:x" }] };
+const normalized = Config.parse(JSON.stringify({
+  views: [null, hostile, view, { ...view, entityIds: [] },
+          { ...view, path: "", urlPath: "wrong/url" }],
+  demoViews: [{ ...view, urlPath: "" }]
+}), []).config;
+eq("old settings start without imported tabs", defaults.config.views, []);
+eq("only valid unique views survive", normalized.views.length, 1);
+eq("view entities are ordered and unique", normalized.views[0].entityIds, view.entityIds);
+eq("a view cannot impersonate Favorites", normalized.views[0].id.startsWith("view:"), true);
+eq("dashboard identity disambiguates two paths",
+   normalized.views[0].id !== normalized.demoViews[0].id, true);
+eq("no rich text or newlines reach panel chips",
+   /[<>\n]/.test(normalized.views[0].title), false);
+eq("a later save retains only whitelisted view data",
+   /secret|cards/.test(Config.serialize(Config.merge(normalized, {}))), false);
+eq("saved tabs are stable after a round trip",
+   Config.parse(Config.serialize(normalized), []).config.views, normalized.views);
+const stored = Config.viewPatch([], view, false);
+eq("import activates the new tab", stored.selectedTab, stored.views[0].id);
+eq("import does not change favorites or demo", Object.keys(stored).sort(), ["selectedTab", "views"]);
+const second = Config.viewPatch(stored.views, { ...view, urlPath: "" }, false);
+const edited = Config.viewPatch(second.views, { ...view, title: "New", entityIds: ["switch.a"] }, false);
+eq("update in place preserves other tabs",
+   edited.views.map(v => [v.title, v.entityIds]), [["New", ["switch.a"]], ["Home", view.entityIds]]);
+const originA = "https://first.example:443";
+const originB = "https://second.example:443";
+const firstHouse = Config.viewPatch([], view, false, originA);
+const secondHouse = Config.viewPatch(firstHouse.views, { ...view, title: "Work" }, false, originB);
+const restored = Config.parse(Config.serialize(secondHouse), []).config;
+eq("identical dashboard paths on different instances stay independent",
+   restored.views.map(v => [v.origin, v.title]), [[originA, "Home"], [originB, "Work"]]);
+eq("changing the URL cannot erase views before a successful login",
+   Config.merge(restored, { baseUrl: "https://typo.example" }).views, restored.views);
+eq("changing one server's layout keeps the other server's views",
+   Config.viewPatch(restored.views, { ...view, layout: "tabs" }, false, originA)
+     .views.map(v => v.layout), ["tabs", "sections"]);
+eq("a server-supplied origin is never trusted",
+   Config.viewPatch([], { ...view, origin: originB }, false, originA).views[0].origin, originA);
+eq("empty updates cannot erase a tab", Config.viewPatch(stored.views, { ...view, entityIds: [] }, false), null);
+eq("demo writes are isolated", Config.viewPatch([], view, true).views, undefined);
+eq("oversized views cannot exceed the panel limit", Config.viewPatch([], {
+  ...view, entityIds: Array.from({length: 257}, (_, i) => "sensor.v" + i)
+}, false), null);
+eq("preview keeps empty views for explanation",
+   Config.dashboardViews("", [{ ...view, entityIds: [] }])[0].entityIds, []);
+eq("dashboard identity comes from the requested path",
+   Config.dashboardViews("", [hostile])[0].urlPath, "");
+eq("reject malformed previews", Config.dashboardViews("", [{ title: "a" }, null]), []);
+const sections = Config.dashboardViews("wall-panel", [
+  { ...view, sections: [{ title: "Empty", entityIds: [] },
+                         { title: "Desk", entityIds: ["light.b"] }] },
+  { ...view, path: "detail", subview: true }]);
+eq("views are kept whole and subviews marked", sections.map(v => v.subview), [false, true]);
+eq("empty groups are removed and ungrouped cards stay accessible",
+   sections[0].sections, [{ title: "Desk", entityIds: ["light.b"] },
+                          { title: "Home", entityIds: ["switch.a"] }]);
+const split = Config.viewPatch([], { ...sections[0], layout: "tabs" }, false);
+eq("a split view remembers its layout and headings",
+   Config.savedViews(split.views)[0], split.views[0]);
+eq("layout is saved per view", split.views[0].layout, "tabs");
+eq("new views default to inline headings", sections[0].layout, "sections");
+const subset = Config.viewPatch(split.views, { ...sections[0], entityIds: ["switch.a"] }, false);
+eq("cleared selections never return through a section",
+   subset.views[0].sections, [{title: "Home", entityIds: ["switch.a"]}]);
+eq("only known layouts survive configuration",
+   Config.savedViews([{ ...view, layout: "bad" }])[0].layout, "sections");
+eq("section titles are plain text and repeat references are deduplicated",
+  Config.savedViews([{ ...view, sections: [
+    { title: "<i>One", entityIds: ["light.b", "light.foreign"] },
+    { title: "Two", entityIds: ["light.b", "switch.a"] }
+  ] }])[0].sections, [
+    { title: "‹i›One", entityIds: ["light.b"] }, { title: "Two", entityIds: ["switch.a"] }
+  ]);
+eq("reject malformed dashboard entries",
+   Config.dashboardList([{ title: "Wall", urlPath: "wall-panel" }, {}, null,
+     { title: "Fake", urlPath: "../../" }]), [{ title: "Wall", urlPath: "wall-panel" }]);
 
 console.log();
 if (failures) {

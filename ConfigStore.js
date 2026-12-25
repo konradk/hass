@@ -4,10 +4,128 @@ var KEYS = [
   "baseUrl", "localUrl", "trustedNetwork", "demoMode", "favorites",
   "demoFavorites", "roomReadings", "demoRoomReadings",
   "pinnedRoomReadings", "demoPinnedRoomReadings",
-  "panelOrder", "demoPanelOrder",
+  "panelOrder", "demoPanelOrder", "views", "demoViews",
   "groupByArea", "showEntityIcons", "showPanelPinOnHover", "selectedTab",
   "displayNameOverrides", "iconOverrides"
 ]
+
+// The panel renders all rows at once, unlike the virtualized preview.
+var MAX_VIEW_ITEMS = 256
+var MAX_VIEWS = 32
+
+function dashboardPath(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{0,255}$/.test(value)
+}
+
+function plainTitle(value) {
+  if (typeof value !== "string") return ""
+  return value.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, " ").trim()
+    .replace(/</g, "‹").replace(/>/g, "›").slice(0, 128)
+}
+
+function dashboardList(value) {
+  if (!Array.isArray(value) || value.length > 128) return []
+  var out = []
+  for (var i = 0; i < value.length; i++) {
+    var entry = value[i]
+    if (!entry || !dashboardPath(entry.urlPath)) continue
+    var title = plainTitle(entry.title)
+    if (title) out.push({ title: title, urlPath: entry.urlPath })
+  }
+  return out
+}
+
+// Rebuild the identity and whitelist the fields at both boundaries. Only
+// dashboard path + view path identify the source, so renaming keeps its slot.
+function normalizedView(urlPath, value) {
+  if (!dashboardPath(urlPath) || !value || typeof value.path !== "string"
+      || !/^[A-Za-z0-9_.-]{1,255}$/.test(value.path)
+      || !Array.isArray(value.entityIds) || value.entityIds.length > 4096) return null
+  var title = plainTitle(value.title)
+  if (!title) return null
+  var view = {
+    id: "view:" + urlPath + ":" + value.path,
+    urlPath: urlPath, path: value.path, title: title,
+    entityIds: stringList(value.entityIds, []).filter(function(id) { return id.length <= 255 })
+  }
+  view.layout = value.layout === "tabs" ? "tabs" : "sections"
+  view.sections = []
+  if (!Array.isArray(value.sections) || !value.sections.length) return view
+  if (value.sections.length > 129) return null  // Includes a possible group for badges.
+
+  // Keep the first occurrence of each selected entity. Cards outside a
+  // section (e.g. badges) still need a place when splitting the view.
+  var remaining = Object.create(null)
+  view.entityIds.forEach(function(id) { remaining[id] = true })
+  var count = 0
+  for (var i = 0; i < value.sections.length; i++) {
+    var part = value.sections[i]
+    if (!part || !Array.isArray(part.entityIds)) continue
+    count += part.entityIds.length
+    if (count > 4096) return null
+    var heading = plainTitle(part.title)
+    if (!heading) continue
+    var members = part.entityIds.filter(function(id) {
+      if (typeof id !== "string" || !remaining[id]) return false
+      delete remaining[id]
+      return true
+    })
+    if (members.length) view.sections.push({ title: heading, entityIds: members })
+  }
+  var others = Object.keys(remaining)
+  if (others.length) view.sections.push({ title: title, entityIds: others })
+  return view
+}
+
+function dashboardViews(urlPath, value) {
+  if (!Array.isArray(value) || value.length > 128) return []
+  var out = []
+  var count = 0
+  for (var i = 0; i < value.length; i++) {
+    var view = normalizedView(urlPath, value[i])
+    if (!view) continue
+    count += view.entityIds.length
+    if (count > 4096) return []
+    view.subview = value[i].subview === true
+    out.push(view)
+  }
+  return out
+}
+
+function savedViews(value) {
+  if (!Array.isArray(value)) return []
+  var out = []
+  var seen = Object.create(null)
+  for (var i = 0; i < Math.min(value.length, MAX_VIEWS); i++) {
+    var view = value[i] && normalizedView(value[i].urlPath, value[i])
+    if (!view || !view.entityIds.length || view.entityIds.length > MAX_VIEW_ITEMS) continue
+    var origin = value[i].origin
+    if (origin !== undefined) {
+      if (typeof origin !== "string" || !/^https?:\/\/[a-z0-9._:\[\]-]{1,512}$/.test(origin)) continue
+      view.origin = origin
+    }
+    var key = (origin || "") + "|" + view.id
+    if (seen[key]) continue
+    out.push(view)
+    seen[key] = true
+  }
+  return out
+}
+
+function viewPatch(current, value, demo, origin) {
+  var view = value && normalizedView(value.urlPath, value)
+  if (!view || !view.entityIds.length || view.entityIds.length > MAX_VIEW_ITEMS) return null
+  if (!demo && origin) view.origin = origin
+  var next = current.slice()
+  var index = next.findIndex(function(v) {
+    return v.id === view.id && v.origin === view.origin
+  })
+  if (index >= 0) next[index] = view
+  else if (next.length < MAX_VIEWS) next.push(view)
+  else return null
+  return demo ? { demoViews: next, selectedTab: view.id }
+              : { views: next, selectedTab: view.id }
+}
 
 function stringList(value, fallback) {
   if (!Array.isArray(value)) return fallback.slice()
@@ -143,6 +261,8 @@ function parse(text, demoDefaults) {
       panelOrder: normalizedPanelOrder(raw.panelOrder, favorites, roomReadings),
       demoPanelOrder: normalizedPanelOrder(
         raw.demoPanelOrder, demoFavorites, demoRoomReadings),
+      views: savedViews(raw.views),
+      demoViews: savedViews(raw.demoViews),
       groupByArea: raw.groupByArea === true,
       showEntityIcons: raw.showEntityIcons !== false,
       showPanelPinOnHover: raw.showPanelPinOnHover === true,
