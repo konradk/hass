@@ -137,6 +137,9 @@ class FakeHA:
                             "supported_color_modes": ["brightness"]}},
         ]
         self.calls = []
+        self.lovelace_requests = []
+        self.dashboards = []
+        self.dashboard_configs = {}
         family = socket.AF_INET6 if ":" in host else socket.AF_INET
         self._server = socket.socket(family)
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -232,6 +235,8 @@ class FakeHA:
             return
 
         delay = float(self.delays.get(kind, 0))
+        if kind.startswith("lovelace/"):
+            self.lovelace_requests.append(msg)
         if delay > 0:
             time.sleep(delay)
 
@@ -266,6 +271,18 @@ class FakeHA:
         elif kind == "config/device_registry/list":
             send_json(conn, {"id": msg_id, "type": "result", "success": True,
                              "result": [{"id": "d1", "area_id": "a1"}]})
+        elif kind == "lovelace/dashboards/list":
+            send_json(conn, {"id": msg_id, "type": "result", "success": True,
+                             "result": self.dashboards})
+        elif kind == "lovelace/config":
+            path = msg.get("url_path")
+            if path in self.dashboard_configs:
+                send_json(conn, {"id": msg_id, "type": "result", "success": True,
+                                 "result": self.dashboard_configs[path]})
+            else:
+                send_json(conn, {"id": msg_id, "type": "result", "success": False,
+                                 "error": {"code": "config_not_found",
+                                           "message": "No config found."}})
         elif kind == "call_service":
             self.calls.append(msg)
             if self.fail_calls:

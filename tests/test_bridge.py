@@ -135,6 +135,149 @@ def test_live_happy_path():
         server.stop()
 
 
+def test_read_only_dashboard_import():
+    print("dashboards: list on demand and project nested Lovelace views")
+    server = FakeHA()
+    bridge = BridgeProc()
+    try:
+        token = "TEST_PRIVATE_TOKEN"
+        server.dashboards = [
+            {"url_path": "lovelace", "title": "Casa"},
+            {"url_path": "wall-panel", "title": "Tablet", "filename": "private.yaml"},
+            {"url_path": "wall-panel", "title": "Duplicate"},
+            {"url_path": "../not-a-path"}, {"url_path": token}, None]
+        server.dashboard_configs[None] = {"views": [{
+            "title": "Cucina", "path": "cucina", "type": "sections",
+            "badges": ["sensor.temp", {"entity": "binary_sensor.door"}],
+            "sections": [{"header": "sensor.not_a_heading", "cards": [
+                {"type": "heading", "heading": "Cottura"},
+                {"type": "entities", "entities": ["switch.oven", {"entity": "sensor.temp"}]},
+                {"type": "custom:bubble-card", "sub_button": {"main": [
+                    {"entity": "light.pantry", "tap_action": "light.toggle"}]}},
+                {"type": "conditional", "conditions": [{"entity": "sensor.predicate"}],
+                 "card": {"type": "vertical-stack", "cards": [
+                     {"entity": "light.desk", "name": "light.in_title"},
+                     {"type": "custom:mushroom-chips-card", "chips": [
+                         {"entity": "light.desk"},
+                         {"tap_action": {"action": "perform-action",
+                                         "perform_action": "scene.turn_on",
+                                         "target": {"entity_id": ["scene.cook", "scene.dine"]}}}]}]}},
+                {"type": "picture-elements", "camera_image": "camera.garden",
+                 "elements": [{"entity": "light.garden"}], "image": "private_url"},
+                {"type": "custom:auto-entities", "filter": {"include": [{"entity_id": "sensor.x"}]}},
+                {"type": "markdown", "content": "sensor.private"},
+                {"entity": "{{ states('sensor.temp') }}"}, {"entity": "light.*"},
+                {"entity": "switch." + "a" * 256}, {"entity": "<img src=...>"},
+                {"entity": None}, False]},
+                {"title": "Parete", "cards": [{"entity": "switch.oven"}]},
+                {"cards": []}]},
+            {"title": "<b>Sala</b>", "subview": True,
+             "cards": [{"type": "tile", "entity": "light.test"}]},
+            {"title": token, "path": token, "cards": []},
+            {"title": "Cucina", "path": "cucina", "cards": []},
+            {"title": "Batterie", "cards": [{
+                "type": "markdown", "content": """
+                    sensor.plain and states('sensor.outside')
+                    {# {{ states('sensor.comment') }} #}
+                    {% set names = {'sensor.aa': 'sensor.label', "sensor.bb": "BB"} %}
+                    {% set batteries = ["sensor.cc", 'sensor.dd', 'sensor.aa'] %}
+                    {{ states('sensor.charge') }} {{ state_attr("sensor.test", 'unit') }}
+                    {% if is_state('binary_sensor.test', 'on') %}OK{% endif %}
+                    {{ states.sensor.temp.state }} {{ states.sensor.humidity }}
+                    {{ 'sensor.just_text' }} {{ states('sensor.dynamic' ~ id) }}
+                    {{ states('sensor.' ~ room) }} {{ 'states.sensor.quoted' }}
+                    {{ is_state_attr('light.office', 'brightness', 255) }}
+                """}, {"type": "custom:anything", "content": "{{ states('light.ignored') }}"}]}]}
+        server.dashboard_configs["wall-panel"] = {"strategy": {"type": "map"}}
+        bridge.send({"op": "config", "url": server.url, "token": token, "generation": 4})
+        bridge.wait_for(lambda e: e.get("phase") == "connected")
+        check("no dashboard fetch on connection", not server.lovelace_requests)
+        bridge.send({"op": "dashboard", "requestId": 1, "generation": 3, "urlPath": ""})
+        bridge.send({"op": "dashboards", "requestId": 2, "generation": 4})
+        listing = bridge.wait_for(lambda e: e.get("requestId") == 2, budget=3)
+        check("default occurs once, only safe dashboard metadata returned",
+              listing == {"ev": "dashboards", "generation": 4, "protocolVersion": 1,
+                          "requestId": 2, "dashboards": [
+                              {"urlPath": "", "title": "Casa"},
+                              {"urlPath": "wall-panel", "title": "Tablet"}]}, listing)
+        for request_id, path in [(3, ""), (4, "wall-panel"), (5, "../invalid")]:
+            bridge.send({"op": "dashboard", "generation": 4, "requestId": request_id,
+                         "urlPath": path})
+        default = bridge.wait_for(lambda e: e.get("requestId") == 3, budget=3) or {}
+        views = default.get("views", [])
+        check("returns a correlated result in the current generation",
+              default.get("ev") == "dashboard" and default.get("urlPath") == ""
+              and default.get("generation") == 4 and default.get("protocolVersion") == 1)
+        section_ids = ["switch.oven", "sensor.temp", "light.pantry", "light.desk",
+                       "scene.cook", "scene.dine", "camera.garden", "light.garden"]
+        check("keeps unique display and target entities in view and section order",
+              len(views) == 5 and views[0] == {
+                  "title": "Cucina", "path": "cucina", "entityIds": [
+                      "sensor.temp", "binary_sensor.door", "switch.oven", "light.pantry", "light.desk",
+                      "scene.cook", "scene.dine", "camera.garden", "light.garden"],
+                  "sections": [{"title": "Cottura", "entityIds": section_ids},
+                               {"title": "Parete", "entityIds": ["switch.oven"]},
+                               {"title": "Section 3", "entityIds": []}]}
+              and views[1] == {"title": "<b>Sala</b>", "path": "1", "subview": True,
+                               "entityIds": ["light.test"]}
+              and views[3]["path"] == "cucina-2", views)
+        check("only explicit IDs in Markdown templates, without rendering Jinja",
+              len(views) == 5 and views[4]["entityIds"] == [
+                  "sensor.aa", "sensor.bb", "sensor.cc", "sensor.dd",
+                  "sensor.charge", "sensor.test", "binary_sensor.test",
+                  "sensor.temp", "sensor.humidity", "light.office"], views)
+        strategy = bridge.wait_for(lambda e: e.get("requestId") == 4, budget=3) or {}
+        check("strategy dashboards have no static views",
+              strategy.get("urlPath") == "wall-panel" and strategy.get("views") == [])
+        invalid = bridge.wait_for(lambda e: e.get("requestId") == 5, budget=3) or {}
+        check("rejects bad paths and stale generations before sending",
+              invalid.get("error") and not server.calls and
+              [(m["type"], m.get("url_path")) for m in server.lovelace_requests]
+              == [("lovelace/dashboards/list", None), ("lovelace/config", None),
+                  ("lovelace/config", "wall-panel")])
+        output = json.dumps(bridge.snapshot())
+        check("dashboard payloads and token never echoed",
+              all(text not in output for text in [token, "private.yaml", "private_url"]))
+    finally:
+        bridge.stop()
+        server.stop()
+
+
+def test_dashboard_failures_are_local():
+    print("dashboards: malformed configurations and timeouts leave controls available")
+    server = FakeHA(fail_requests=["lovelace/dashboards/list"])
+    bridge = BridgeProc()
+    try:
+        server.dashboard_configs["bad-panel"] = {"views": "private string"}
+        server.dashboard_configs["big-panel"] = {"views": [{"cards": [
+            {"entities": ["sensor.test_%s" % n for n in range(4097)]}]}]}
+        server.dashboard_configs["many-sections"] = {"views": [{"sections": [{}] * 129}]}
+        server.dashboard_configs["big-sections"] = {"views": [{"sections": [
+            {"cards": [{"entities": ["sensor.test_%s" % n for n in range(2049)]}]}] * 2}]}
+        bridge.send({"op": "config", "url": server.url, "token": "test-auth", "generation": 6})
+        bridge.wait_for(lambda e: e.get("phase") == "connected")
+        requests = [None, "bad-panel", "big-panel", "many-sections", "big-sections", "slow-panel"]
+        for index, path in enumerate(requests):
+            if path == "slow-panel":
+                server.delays["lovelace/config"] = 5.5
+            bridge.send({"op": "dashboards" if path is None else "dashboard",
+                         "urlPath": path, "requestId": index, "generation": 6})
+            event = bridge.wait_for(lambda e: e.get("requestId") == index, budget=8) or {}
+            check("correlated, generic error for %s" % (path or "rejected list"),
+                  event.get("error") and event.get("generation") == 6
+                  and "views" not in event and "Forced failure" not in event["error"]
+                  and "private string" not in event["error"])
+        marker = len(bridge.snapshot())
+        bridge.send({"op": "refresh"})
+        check("late reply ignored without reconnecting",
+              bridge.wait_for(lambda e: e["ev"] == "states", after=marker)
+              and server.connections == 1 and bridge.phases()[-1] == "connected"
+              and sum(e.get("requestId") == len(requests) - 1 for e in bridge.snapshot()) == 1)
+    finally:
+        bridge.stop()
+        server.stop()
+
+
 def test_rejected_service_call_is_reported():
     print("live: a rejected service call comes back tagged and failed")
     # The shell rolls an optimistically flipped switch back when it sees this,
@@ -792,6 +935,20 @@ def test_demo_needs_no_server():
         bridge.send({"op": "config"})
         states = bridge.wait_for(lambda e: e["ev"] == "states")
         check("serves the demo house", states is not None and len(states["entities"]) == 15)
+        bridge.wait_for(lambda e: e.get("phase") == "connected")
+        bridge.send({"op": "dashboards", "generation": states["generation"], "requestId": 7})
+        listing = bridge.wait_for(lambda e: e.get("requestId") == 7) or {}
+        check("includes a default demo dashboard",
+              any(d["urlPath"] == "" for d in listing.get("dashboards", [])))
+        bridge.send({"op": "dashboard", "generation": states["generation"],
+                     "requestId": 8, "urlPath": ""})
+        config = bridge.wait_for(lambda e: e.get("requestId") == 8) or {}
+        demo_ids = {e["entity_id"] for e in states["entities"]}
+        check("demo views contain real demo entities",
+              len(config.get("views", [])) >= 2 and
+              all(v["entityIds"] and set(v["entityIds"]) <= demo_ids for v in config["views"]))
+        check("both layout modes can be tried in demo",
+              any(len(v.get("sections", [])) > 1 for v in config["views"]))
 
         climate_id = "climate.living_room_thermostat"
         bridge.send({"op": "call_service", "domain": "climate", "service": "turn_off",
@@ -917,6 +1074,8 @@ def test_demo_needs_no_server():
 
 def main():
     for test in (test_live_happy_path,
+                 test_read_only_dashboard_import,
+                 test_dashboard_failures_are_local,
                  test_rejected_service_call_is_reported,
                  test_reports_the_unit_system,
                  test_auth_invalid_once_is_retried,

@@ -31,6 +31,8 @@ Commands (stdin)
      "entity_id":"light.x","data":{"brightness_pct":40},"tag":"..."}
     {"op":"refresh"}       re-request the full state snapshot
     {"op":"registries"}    re-request area/entity/device registries
+    {"op":"dashboards","generation":7,"requestId":1}
+    {"op":"dashboard","generation":7,"requestId":2,"urlPath":""}
     {"op":"shutdown"}
 
 Events (stdout)
@@ -44,6 +46,10 @@ Events (stdout)
     {"ev":"removed","entity_id":"..."}        entity disappeared
     {"ev":"registries","areas":[...],"entities":[...],"devices":[...]}
     {"ev":"config","unit_temperature":"°C"}   instance-wide unit system
+    {"ev":"dashboards","requestId":1,"dashboards":[{"urlPath":"","title":"Home"}]}
+    {"ev":"dashboard","requestId":2,"urlPath":"",
+     "views":[{"title":"Room","path":"0","entityIds":["light.x"]}]}
+        On failure, error replaces dashboards or views. No card data is sent.
     {"ev":"result","tag":"...","ok":true,"error":"...",
      "errorKind":"command"}
     {"ev":"log","level":"info|warn","msg":"..."}
@@ -180,6 +186,199 @@ def current_wifi_ssid():
 
 def now():
     return time.monotonic()
+
+
+# Lovelace is read only and on demand. A dashboard can contain arbitrary
+# templates, signed URLs and action payloads. Project only explicit references
+# here so the full configuration never leaves the bridge.
+def dashboard_path(value, token):
+    return (isinstance(value, str) and len(value) <= 255
+            and not (token and token in value)
+            and re.fullmatch(r"[a-zA-Z0-9_-]*", value) is not None)
+
+
+def dashboard_title(value, fallback, token):
+    if not isinstance(value, str) or (token and token in value):
+        return fallback
+    title = value.strip()[:128]
+    return title if title and title.isprintable() else fallback
+
+
+def dashboard_list(result, token):
+    if not isinstance(result, list) or len(result) > 128:
+        raise ValueError
+    # Older servers omit the default dashboard. Newer ones also list it
+    # under "lovelace", an alias of url_path: null.
+    dashboards = {"": "Overview"}
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        path = item.get("url_path")
+        if not dashboard_path(path, token):
+            continue
+        if path in ("", "lovelace"):
+            dashboards[""] = dashboard_title(item.get("title"), "Overview", token)
+        else:
+            dashboards.setdefault(path, dashboard_title(item.get("title"), path[:128], token))
+    if len(dashboards) > 128:
+        raise ValueError
+    return [{"urlPath": path, "title": title} for path, title in dashboards.items()]
+
+
+# Only walk known card containers and entity fields. In particular, never
+# treat a condition, a filter, a service name or an arbitrary string as an ID.
+ENTITY_FIELDS = {
+    "badges", "children", "buttons", "series", "entities", "entity_ids",
+    "statistics", "calendars",
+    "entity", "entity_id", "camera_image", "camera_entity", "state_entity",
+    "graph_entity", "temperature_entity", "weather_entity", "statistic",
+}
+ACTION_FIELDS = {
+    "tap_action", "hold_action", "double_tap_action", "icon_tap_action",
+    "icon_hold_action", "icon_double_tap_action",
+}
+CARD_FIELDS = ENTITY_FIELDS | ACTION_FIELDS | {
+    "header", "sections", "cards", "card", "footer", "elements", "chips",
+    "chip", "sub_button", "features", "rows", "grid", "target",
+}
+
+
+# Recognize a small set of static Jinja references in Markdown cards. Never
+# render a template (locally or via HA). Keep quoted text together so prose
+# cannot accidentally look like a states.foo.bar access.
+JINJA_OPEN = re.compile(r"\{[{%#]")
+JINJA_TOKEN = re.compile(r"""'(?:\\.|[^'\\])*'?|"(?:\\.|[^"\\])*"?|[\w.]+|\S""", re.S)
+ENTITY_FUNCTIONS = {"states", "state_attr", "is_state", "is_state_attr",
+                    "has_value", "state_translated"}
+
+
+def markdown_entities(text):
+    if len(text) > 256 * 1024:
+        raise ValueError
+    offset = 0
+    while start := JINJA_OPEN.search(text, offset):
+        kind = start.group()[1]
+        end = text.find("}}" if kind == "{" else kind + "}", start.end())
+        if end < 0:
+            break
+        offset = end + 2
+        if kind == "#":
+            continue
+        words = JINJA_TOKEN.findall(text, start.end(), end)
+        stack = []
+        for i, word in enumerate(words):
+            if word in ("[", "(", "{"):
+                stack.append(word)
+            elif word in ("]", ")", "}") and stack:
+                stack.pop()
+            elif word.startswith("states."):
+                yield ".".join(word.split(".", 3)[1:3])
+            elif word[0] in ("'", '"') and i and i + 1 < len(words):
+                before, after = words[i - 1], words[i + 1]
+                # First argument to a state helper, literal list member,
+                # or a key in an entity-to-label mapping.
+                if ((i >= 2 and words[i - 2] in ENTITY_FUNCTIONS
+                     and before == "(" and after in (",", ")"))
+                        or (stack and stack[-1] == "[" and before in ("[", ",")
+                            and after in (",", "]"))
+                        or (stack and stack[-1] == "{" and before in ("{", ",")
+                            and after == ":")):
+                    yield word[1:-1]
+
+
+def section_title(section, index, token):
+    title = dashboard_title(section.get("title"), "", token)
+    if not title and isinstance(section.get("cards"), list):
+        for card in section["cards"]:
+            if isinstance(card, dict) and card.get("type") == "heading":
+                title = dashboard_title(card.get("heading"), "", token)
+                if title:
+                    break
+    return title or "Section %d" % (index + 1)
+
+
+def dashboard_views(result, token):
+    if not isinstance(result, dict):
+        raise ValueError
+    if isinstance(result.get("strategy"), dict) and "views" not in result:
+        return []  # Auto-generated by HA's frontend, no static views to import.
+    source = result.get("views")
+    if not isinstance(source, list) or len(source) > 128:
+        raise ValueError
+
+    nodes = 0
+    def collect(value, ids, field="", depth=0):
+        nonlocal nodes
+        nodes += 1
+        if depth > 48 or nodes > 65536:
+            raise ValueError
+        if isinstance(value, list):
+            for child in value:
+                collect(child, ids, field, depth + 1)
+        elif isinstance(value, dict):
+            for key, child in value.items():
+                if key in CARD_FIELDS or (field == "sub_button" and key in ("main", "bottom")):
+                    collect(child, ids, key, depth + 1)
+                elif (field in ACTION_FIELDS and key in ("service_data", "data")
+                      and isinstance(child, dict)):
+                    collect(child.get("entity_id"), ids, "entity_id", depth + 1)
+                elif (key == "content" and value.get("type") == "markdown"
+                      and isinstance(child, str)):
+                    for entity_id in markdown_entities(child):
+                        collect(entity_id, ids, "entity_id", depth + 1)
+        elif (field in ENTITY_FIELDS and isinstance(value, str) and len(value) <= 255
+              and re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", value)
+              and not (token and token in value) and value not in ids):
+            if len(ids) >= 4096:
+                raise ValueError
+            ids[value] = None
+
+    views = []
+    paths = set()
+    view_refs = section_refs = section_count = 0
+    for index, view in enumerate(source):
+        if not isinstance(view, dict):
+            raise ValueError
+        path = view.get("path")
+        if (not isinstance(path, str) or len(path) > 255 or (token and token in path)
+                or not re.fullmatch(r"[a-zA-Z0-9_.-]+", path) or path in (".", "..")):
+            path = str(index)
+        base = path
+        suffix = 2
+        while path in paths:
+            path = base[:251] + "-" + str(suffix)
+            suffix += 1
+        paths.add(path)
+        item = {"path": path, "title": dashboard_title(
+            view.get("title"), "View %d" % (index + 1), token)}
+        if view.get("subview") is True:
+            item["subview"] = True
+        ids = {}
+        for key, child in view.items():
+            if key == "sections" and isinstance(child, list):
+                section_count += len(child)
+                if section_count > 128:
+                    raise ValueError
+                item["sections"] = []
+                for n, section in enumerate(child):
+                    if not isinstance(section, dict):
+                        raise ValueError
+                    members = {}
+                    collect(section, members)
+                    section_refs += len(members)
+                    if section_refs > 4096:
+                        raise ValueError
+                    item["sections"].append({
+                        "title": section_title(section, n, token), "entityIds": list(members)})
+                    ids.update(members)
+            elif key in CARD_FIELDS:
+                collect(child, ids, key)
+        view_refs += len(ids)
+        if view_refs > 4096:
+            raise ValueError
+        item["entityIds"] = list(ids)
+        views.append(item)
+    return views
 
 
 class WebSocketError(Exception):
@@ -439,6 +638,25 @@ class DemoTransport:
             ])
         elif kind == "get_config":
             self._ok(msg_id, {"unit_system": {"temperature": "°C"}})
+        elif kind == "lovelace/dashboards/list":
+            self._ok(msg_id, [{"url_path": "demo-rooms", "title": "Rooms"}])
+        elif kind == "lovelace/config":
+            if obj.get("url_path") == "demo-rooms":
+                views = [{"title": area["name"], "path": area["area_id"],
+                          "cards": [{"type": "tile", "entity": eid}
+                                    for eid, (_, room) in DEMO_DEVICES.items()
+                                    if room == area["area_id"]]} for area in DEMO_AREAS]
+            else:
+                views = [
+                    {"title": "Lights", "cards": [{"type": "entities", "entities": [
+                        "light.living_room_lamp", "light.kitchen_pendant"]}]},
+                    {"title": "Comfort", "sections": [{"title": "Climate", "cards": [
+                        {"type": "tile", "entity": "climate.living_room_thermostat"},
+                        {"type": "tile", "entity": "fan.living_room_ceiling_fan"},
+                    ]}, {"title": "Readings", "cards": [
+                        {"type": "tile", "entity": "sensor.kitchen_temperature"}]}]},
+                ]
+            self._ok(msg_id, {"views": views})
         elif kind == "call_service":
             self._call_service(obj)
         else:
@@ -707,7 +925,7 @@ class Bridge:
         obj.setdefault("protocolVersion", PROTOCOL_VERSION)
         if obj.get("ev") in {
                 "phase", "states", "state_changed", "removed",
-                "registries", "config", "result", "log"}:
+                "registries", "config", "result", "log", "dashboards", "dashboard"}:
             obj.setdefault("generation", self.generation)
         line = json.dumps(obj, ensure_ascii=False)
         with self._out_lock:
@@ -794,6 +1012,8 @@ class Bridge:
             self.refresh()
         elif op == "registries":
             self.request_registries()
+        elif op in ("dashboards", "dashboard"):
+            self.request_dashboard(command)
         elif op == "call_service":
             self.call_service(command)
         else:
@@ -930,6 +1150,47 @@ class Bridge:
             return None
         return msg_id
 
+    def request_dashboard(self, command):
+        generation = command.get("generation")
+        request_id = command.get("requestId")
+        if (type(generation) is not int or generation != self.generation
+                or type(request_id) is not int or not 0 <= request_id <= 2**31 - 1):
+            return
+        kind = command["op"]
+        reply = {"ev": kind, "requestId": request_id}
+        payload = {"type": "lovelace/dashboards/list"}
+        if kind == "dashboard":
+            path = command.get("urlPath")
+            if not dashboard_path(path, self.token):
+                self.emit({**reply, "error": "Invalid dashboard path."})
+                return
+            reply["urlPath"] = path
+            payload = {"type": "lovelace/config", "url_path": path or None}
+        msg_id = self.request(kind, payload) if self.phase == "connected" else None
+        if msg_id is None:
+            self.emit({**reply, "error": "Not connected to Home Assistant."})
+        else:
+            self.pending[msg_id]["dashboard_reply"] = reply
+
+    def finish_dashboard(self, reply, msg):
+        # A missing default config is normal for an autogenerated overview.
+        error = msg.get("error")
+        if msg.get("success") is not True:
+            if (reply.get("urlPath") == "" and isinstance(error, dict)
+                    and error.get("code") == "config_not_found"):
+                self.emit({**reply, "views": []})
+            else:
+                self.emit({**reply, "error": "Cannot read Home Assistant dashboards."})
+            return
+        try:
+            if reply["ev"] == "dashboards":
+                reply["dashboards"] = dashboard_list(msg.get("result"), self.token)
+            else:
+                reply["views"] = dashboard_views(msg.get("result"), self.token)
+        except ValueError:
+            reply["error"] = "Invalid or oversized dashboard configuration."
+        self.emit(reply)
+
     def request_registries(self):
         self.registry_batch += 1
         batch = self.registry_batch
@@ -972,6 +1233,8 @@ class Bridge:
             if pending["tag"]:
                 self.emit_result(pending["tag"], False,
                                  "Home Assistant did not answer in time.")
+            elif "dashboard_reply" in pending:
+                self.emit({**pending["dashboard_reply"], "error": "Dashboard request timed out."})
             elif kind in ("areas", "entity_registry", "device_registry"):
                 self.log("warn", "request %s (%s) timed out" % (msg_id, kind))
                 self.finish_registry_part(
@@ -1134,6 +1397,8 @@ class Bridge:
         for pending in self.pending.values():
             if pending["tag"]:
                 self.emit_result(pending["tag"], False, "Connection lost.")
+            elif "dashboard_reply" in pending:
+                self.emit({**pending["dashboard_reply"], "error": "Connection lost."})
         self.pending = {}
 
     def schedule_retry(self, message, error_kind="connection"):
@@ -1207,10 +1472,15 @@ class Bridge:
 
     def handle_result(self, msg):
         msg_id = msg.get("id")
+        if type(msg_id) is not int:
+            return
         pending = self.pending.pop(msg_id, None)
         if pending is None:
             return
         if pending["epoch"] != self.transport_epoch:
+            return
+        if "dashboard_reply" in pending:
+            self.finish_dashboard(pending["dashboard_reply"], msg)
             return
         kind = pending["kind"]
         tag = pending["tag"]
