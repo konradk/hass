@@ -12,6 +12,7 @@ CursorSurface {
   id: row
 
   required property string entityId
+  required property string sectionTitle
   required property string name
   required property string subtitle
   required property string badge
@@ -108,6 +109,7 @@ CursorSurface {
   MouseArea {
     id: rowMouse
     anchors.fill: parent
+    anchors.topMargin: heading.visible ? heading.height + layout.spacing : 0
     hoverEnabled: true
     cursorShape: row.actionable ? Qt.PointingHandCursor : Qt.ArrowCursor
     onContainsMouseChanged: if (containsMouse) row.cursorRequested()
@@ -128,6 +130,16 @@ CursorSurface {
     anchors.leftMargin: Style.spacing.xl
     anchors.rightMargin: Style.spacing.xl
     spacing: Style.spacing.lg
+
+    PanelSectionHeader {
+      id: heading
+      visible: row.sectionTitle !== ""
+      width: parent.width
+      text: row.sectionTitle.toUpperCase()
+      elide: Text.ElideRight
+      foreground: row.fg
+      fontFamily: row.family
+    }
 
     // ---------- main line ----------
     Item {

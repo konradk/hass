@@ -35,13 +35,14 @@ Panel {
   readonly property int rowCount: serviceReady ? hass.rows.count : 0
   readonly property bool hasDevices: serviceReady && hass.hasDevices
   readonly property var tabs: serviceReady ? hass.tabs : []
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  onOpenedChanged: if (!opened) {
-    expandedEntityId = ""
+  onOpenedChanged: if (opened) {
+    Qt.callLater(tabScroll.reveal)
+  } else {
     collapsedPinnedRows = []
     cursorActive = false
-    cursorIndex = 0
-    expandedControlCursorIndex = -1
+    resetTabCursor()
   }
 
   function expansionKey(rowKind, entityId, roomDeviceId) {
@@ -120,10 +121,22 @@ Panel {
       if (tabs[i].id === hass.effectiveTab) { current = i; break }
     }
     var next = (current + delta + tabs.length) % tabs.length
-    hass.setActiveTab(tabs[next].id)
+    selectTab(tabs[next].id)
+  }
+
+  function selectTab(tabId) {
+    if (!serviceReady) return
+    hass.setActiveTab(tabId)
+    resetTabCursor()
+  }
+
+  function resetTabCursor() {
     cursorIndex = 0
     expandedControlCursorIndex = -1
     expandedEntityId = ""
+    const flick = listScroller.contentItem
+    flick.cancelFlick()
+    flick.contentY = flick.originY
   }
 
   function currentRow() {
@@ -131,6 +144,21 @@ Panel {
     if (cursorIndex < 0 || cursorIndex >= items) return null
     return entityRepeater.itemAt(cursorIndex)
   }
+
+  // After a mouse scroll, Enter on an off-screen device should only
+  // reveal it. A second press can operate the now visible control.
+  function revealCursor() {
+    const row = currentRow()
+    const flick = listScroller.contentItem
+    if (!row || !row.visible || flick.height <= 0) return false
+    rowsColumn.forceLayout()
+    const y = Math.min(row.y, Math.max(flick.contentY, row.y + row.height - flick.height))
+    if (Math.abs(flick.contentY - y) < 0.5) return true
+    flick.cancelFlick()
+    Util.clampContentY(flick, y)
+    return false
+  }
+
   readonly property bool expandedControlPopupOpen: {
     if (!root.expandedEntityId) return false
     for (var i = 0; i < entityRepeater.count; i++) {
@@ -143,8 +171,8 @@ Panel {
   }
 
   function activateCursor() {
+    if (!revealCursor()) return
     var item = currentRow()
-    if (!item) return
     if (root.expandedControlCursorIndex >= 0) {
       item.activateExpandedControl(root.expandedControlCursorIndex)
     } else {
@@ -161,8 +189,9 @@ Panel {
   }
 
   function expandCursor() {
+    if (!revealCursor()) return
     var item = currentRow()
-    if (!item || !item.expandable) return
+    if (!item.expandable) return
     root.toggleRowExpansion(item.rowKind, item.entityId, item.roomDeviceId,
                             item.expanded, item.roomPinned)
   }
@@ -259,10 +288,11 @@ Panel {
       return was ? "removed" : "added"
     }
 
-    // Two no-arg calls, not one taking a tab: IpcHandler makes declared
+    // Separate no-arg calls because IpcHandler makes declared
     // arguments mandatory, so `settings` alone would refuse to run.
     function settings(): void { root.openSettings("connection") }
     function devices(): void { root.openSettings("entities") }
+    function views(): void { root.openSettings("views") }
 
     // Attributes are redacted, not dumped whole. A camera carries a live
     // `access_token`, a device_tracker carries GPS coordinates, and
@@ -306,9 +336,10 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onMoveRequested: function(dx, dy) {
         // The first key press only wakes the cursor.
-        if (!root.cursorActive) { root.cursorActive = true; return }
-        if (dy !== 0) root.moveCursor(dy)
+        if (!root.cursorActive) root.cursorActive = true
+        else if (dy !== 0) root.moveCursor(dy)
         else if (dx !== 0) root.moveCursorH(dx)
+        root.revealCursor()
       }
       onActivateRequested: if (root.cursorActive) root.activateCursor()
       onTextKey: function(key) {
@@ -316,6 +347,7 @@ Panel {
         if (lower === "r" && root.serviceReady) root.hass.refresh()
         else if (lower === "e" && root.cursorActive) root.expandCursor()
         else if (lower === "s") root.openSettings("connection")
+        else if (lower === "v") root.openSettings("views")
       }
 
       Column {
@@ -341,48 +373,132 @@ Panel {
           }
 
           trailingControl: Component {
-            PanelActionButton {
-              iconText: "󰒓"                  // md-cog
-              tooltipText: "Settings"
-              foreground: Qt.darker(root.fg, 1.4)
-              fontFamily: root.family
-              onClicked: root.openSettings("connection")
+            Row {
+              spacing: Style.spacing.md
+
+              PanelActionButton {
+                readonly property var view: root.serviceReady ? root.hass.activeView : null
+                readonly property bool asTabs: !!view && view.layout === "tabs"
+                visible: !!view && view.sections.length > 1
+                iconText: asTabs ? "󰕲" : "󰓩"  // md-view_list / md-tab
+                tooltipText: strings.t(asTabs ? "views.asSections" : "views.asTabs")
+                foreground: root.dim
+                fontFamily: root.family
+                onClicked: {
+                  root.hass.setViewLayout(view.id, asTabs ? "sections" : "tabs")
+                  root.resetTabCursor()
+                }
+              }
+
+              PanelActionButton {
+                iconText: "󰒓"                  // md-cog
+                tooltipText: "Settings"
+                foreground: root.dim
+                fontFamily: root.family
+                onClicked: root.openSettings("connection")
+              }
             }
           }
         }
 
         PanelSeparator { width: parent.width; foreground: root.fg }
 
-        // ---------- area tabs ----------
-        // ButtonGroup is a Row and does not wrap, so it scrolls instead of
-        // pushing chips off the panel edge.
-        ScrollView {
+        // ---------- tabs ----------
+        Item {
+          id: tabStrip
           width: parent.width
           visible: root.tabs.length > 1 && root.hasDevices
-          implicitHeight: tabGroup.implicitHeight
-          clip: true
-          ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-          ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+          implicitHeight: Math.max(tabGroup.implicitHeight, previousTab.height)
+          readonly property bool overflow: tabGroup.implicitWidth > width
+          readonly property real inset: previousTab.width + Style.spacing.sm
 
-        ButtonGroup {
-          id: tabGroup
-          // The panel owns the cursor, so this is not its own Tab stop.
-          focusable: false
-          foreground: root.fg
-          fontFamily: root.family
-          fontSize: Style.font.caption
-          options: root.tabs.map(function(tab) {
-            return { value: tab.id, label: tab.title }
-          })
-          value: root.serviceReady ? root.hass.effectiveTab : "favorites"
-          onChanged: function(value) {
-            if (!root.serviceReady) return
-            root.hass.setActiveTab(value)
-            root.cursorIndex = 0
-            root.expandedControlCursorIndex = -1
-            root.expandedEntityId = ""
+          PanelActionButton {
+            id: previousTab
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            visible: tabStrip.overflow
+            iconText: Commons.I18n.rightToLeft ? "󰅂" : "󰅁"
+            tooltipText: strings.t("views.previousTab")
+            foreground: root.fg
+            fontFamily: root.family
+            onClicked: root.switchTab(-1)
           }
-        }
+
+          PanelActionButton {
+            id: nextTab
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: tabStrip.overflow
+            iconText: Commons.I18n.rightToLeft ? "󰅁" : "󰅂"
+            tooltipText: strings.t("views.nextTab")
+            foreground: root.fg
+            fontFamily: root.family
+            onClicked: root.switchTab(1)
+          }
+
+          Flickable {
+            id: tabScroll
+            anchors.centerIn: parent
+            width: Math.max(0, parent.width - (tabStrip.overflow ? 2 * tabStrip.inset : 0))
+            height: tabGroup.implicitHeight
+            contentWidth: tabGroup.implicitWidth
+            contentHeight: height
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.HorizontalFlick
+            clip: true
+            readonly property string activeId: root.serviceReady ? root.hass.effectiveTab : ""
+
+            // Tab selection can rebuild the whole model. Wait until the Row
+            // has positioned the new chips before measuring the selected one.
+            function reveal() {
+              if (!visible || !tabStrip.overflow) return
+              tabGroup.forceLayout()
+              for (let i = 0; i < tabButtons.count; i++) {
+                const chip = tabButtons.itemAt(i)
+                if (!chip || !chip.selected) continue
+                contentX = Math.min(chip.x, Math.max(contentX, chip.x + chip.width - width))
+                break
+              }
+            }
+            onActiveIdChanged: Qt.callLater(tabScroll.reveal)
+            onVisibleChanged: if (visible) Qt.callLater(tabScroll.reveal)
+            onWidthChanged: Qt.callLater(tabScroll.reveal)
+            onContentWidthChanged: Qt.callLater(tabScroll.reveal)
+
+            WheelHandler {
+              enabled: tabStrip.overflow
+              target: null
+              onWheel: function(event) {
+                var dy = event.pixelDelta.y || event.angleDelta.y * Style.space(80) / 120
+                var offset = tabScroll.contentX + (Commons.I18n.rightToLeft ? dy : -dy)
+                tabScroll.contentX = Math.max(0, Math.min(tabScroll.contentWidth - tabScroll.width, offset))
+              }
+            }
+
+            Row {
+              id: tabGroup
+              spacing: Style.spacing.md
+              Repeater {
+                id: tabButtons
+                model: root.tabs
+                delegate: Button {
+                  required property var modelData
+                  width: Math.min(implicitWidth, Style.space(200),
+                                  Math.max(0, tabStrip.width - 2 * tabStrip.inset))
+                  text: modelData.title
+                  selected: tabScroll.activeId === modelData.id
+                  bordered: true
+                  foreground: root.fg
+                  fontFamily: root.family
+                  fontSize: Style.font.caption
+                  onClicked: {
+                    root.selectTab(modelData.id)
+                    Qt.callLater(tabScroll.reveal)
+                  }
+                }
+              }
+            }
+          }
         }
 
         // With tabs on screen the group already names the section.
@@ -509,6 +625,8 @@ Panel {
             id: rowsColumn
             width: listScroller.availableWidth
             spacing: Style.spacing.hairline
+            // A new tab or expanded controls can finish sizing after the key press.
+            onImplicitHeightChanged: if (root.cursorActive) Qt.callLater(root.revealCursor)
 
             Repeater {
               id: entityRepeater

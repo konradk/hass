@@ -59,6 +59,13 @@ QtObject {
   property var liveFavorites: []
   property var demoFavorites: []
   readonly property var favorites: root.demoMode ? root.demoFavorites : root.liveFavorites
+  // An unsuccessful URL edit must neither delete the previous server's
+  // views nor expose its controls against a different instance.
+  property var liveViews: []
+  property var demoViews: []
+  readonly property var storedViews: root.demoMode ? root.demoViews : root.liveViews
+  readonly property var importedViews: root.demoMode ? root.demoViews
+    : root.liveViews.filter(function(view) { return view.origin === root.currentOrigin() })
   property var liveRoomReadings: []
   property var demoRoomReadings: []
   readonly property var roomReadings: root.demoMode
@@ -78,7 +85,7 @@ QtObject {
   property bool showEntityIcons: true
   property bool showPanelPinOnHover: false
 
-  // [{ id, title, entityIds }] — favorites, then areas, then "Other".
+  // Favorites, imported views, then optional area tabs for favorites.
   property var tabs: [{ id: "favorites", title: "Favorites", entityIds: [] }]
   property string activeTab: "favorites"
 
@@ -97,11 +104,14 @@ QtObject {
 
   // ------------------------------------------------------------ config
 
+  property bool configWriteFailed: false
   property FileView configFile: FileView {
     path: root.configPath
     watchChanges: true
     printErrors: false
     atomicWrites: true
+    onSaved: root.configWriteFailed = false
+    onSaveFailed: root.configWriteFailed = true
     onLoaded: root.applyConfig(text())
     onLoadFailed: root.applyConfig("")
     onFileChanged: reload()
@@ -115,6 +125,8 @@ QtObject {
       demoMode: root.demoMode,
       favorites: root.liveFavorites.slice(),
       demoFavorites: root.demoFavorites.slice(),
+      views: root.liveViews,
+      demoViews: root.demoViews,
       roomReadings: root.liveRoomReadings.slice(),
       demoRoomReadings: root.demoRoomReadings.slice(),
       pinnedRoomReadings: root.livePinnedRoomReadings.slice(),
@@ -207,6 +219,37 @@ QtObject {
 
   function isFavorite(entityId) {
     return root.favorites.indexOf(entityId) !== -1
+  }
+
+  // Imported tabs are independent snapshots. A re-import changes just the
+  // tab for this source, never the order, pins or contents of Favorites.
+  function importView(view, ids, layout) {
+    if (!root.connected || !view || !Array.isArray(ids)) return false
+    var patch = ConfigStore.viewPatch(root.storedViews, {
+      urlPath: view.urlPath, path: view.path, title: view.title,
+      layout: layout, sections: view.sections, entityIds: ids
+    }, root.demoMode, root.currentOrigin())
+    if (!patch || !ids.every(function(id) { return !!root.states[id] })) return false
+    root.saveConfig(patch)
+    return true
+  }
+
+  function setViewLayout(id, layout) {
+    var view = root.importedViews.find(function(v) { return v.id === id })
+    if (!view || view.layout === layout) return
+    var patch = ConfigStore.viewPatch(root.storedViews,
+      Object.assign({}, view, { layout: layout }), root.demoMode, root.currentOrigin())
+    if (patch) root.saveConfig(patch)
+  }
+
+  function removeView(id) {
+    var next = root.storedViews.filter(function(view) {
+      return view.id !== id || (!root.demoMode && view.origin !== root.currentOrigin())
+    })
+    if (next.length === root.storedViews.length) return
+    var patch = root.demoMode ? { demoViews: next } : { views: next }
+    if (root.activeView && root.activeView.id === id) patch.selectedTab = "favorites"
+    root.saveConfig(patch)
   }
 
   function toggleRoomReading(deviceId) {
@@ -307,6 +350,7 @@ QtObject {
     root.saveConfig({
       baseUrl: "", localUrl: "", trustedNetwork: "", demoMode: false,
       favorites: [], roomReadings: [], pinnedRoomReadings: [], panelOrder: [],
+      views: root.liveViews.filter(function(view) { return view.origin !== root.currentOrigin() }),
       displayNameOverrides: {}, iconOverrides: {}, selectedTab: "favorites"
     })   // demoFavorites untouched: not part of the connection
   }
@@ -411,6 +455,11 @@ QtObject {
     root.trustedNetwork = config.trustedNetwork
     root.liveFavorites = config.favorites
     root.demoFavorites = config.demoFavorites
+    root.liveViews = config.views.map(function(view) {
+      if (!view.origin) view.origin = root.currentOrigin()
+      return view
+    })
+    root.demoViews = config.demoViews
     root.liveRoomReadings = config.roomReadings
     root.demoRoomReadings = config.demoRoomReadings
     root.livePinnedRoomReadings = config.pinnedRoomReadings
@@ -855,6 +904,22 @@ QtObject {
     root.send({ op: "refresh" })
   }
 
+  // Only an open Views picker requests Lovelace data. Request IDs outlive
+  // that picker, so reopening it cannot accept an earlier preview.
+  property int dashboardSequence: 0
+  signal dashboardReceived(var response)
+
+  function requestDashboard(urlPath) {
+    if (!root.connected) return 0
+    var command = {
+      op: urlPath === undefined ? "dashboards" : "dashboard",
+      generation: root.connectionGeneration,
+      requestId: ++root.dashboardSequence
+    }
+    if (urlPath !== undefined) command.urlPath = urlPath
+    return root.send(command) ? command.requestId : 0
+  }
+
   // ------------------------------------------------------------ events
 
   function handleEvent(line) {
@@ -904,6 +969,11 @@ QtObject {
     case "config":
       root.temperatureUnit = String(event.unit_temperature || "")
       root.rebuildRows()
+      break
+    case "dashboards":
+    case "dashboard":
+      if (event.protocolVersion === 1 && root.connected
+          && event.requestId === root.dashboardSequence) root.dashboardReceived(event)
       break
     case "result":
       root.handleResult(event)
@@ -1186,6 +1256,9 @@ QtObject {
 
   function activityEntities() {
     root.stateRevision
+    if (root.effectiveTab.indexOf("view:") === 0) {
+      return Model.panelActivityEntities(root.entityIdsForActiveTab(), [], root.states)
+    }
     var cards = []
     for (var roomIndex = 0; roomIndex < root.roomReadings.length; roomIndex++) {
       cards.push(root.roomReadingCard(root.roomReadings[roomIndex]))
@@ -1217,6 +1290,7 @@ QtObject {
       var card = root.roomReadingCard(deviceId)
       return {
         entityId: entityId,
+        sectionTitle: "",
         name: card.name,
         subtitle: card.areaName,
         badge: "",
@@ -1236,7 +1310,7 @@ QtObject {
       }
     }
     var entity = root.states[entityId]
-    return RowModel.project(entityId, entity, {
+    var row = RowModel.project(entityId, entity, {
       name: root.displayName(entityId),
       icon: root.iconFor(entityId, entity),
       isOn: root.displayIsOn(entityId),
@@ -1245,6 +1319,9 @@ QtObject {
       entityArea: root.entityArea,
       areaNames: root.areaNames
     }, Model)
+    var headings = root.currentTab && root.currentTab.headings
+    row.sectionTitle = headings && headings[entityId] || ""
+    return row
   }
 
   // Falls back to a flat list when it cannot do better: losing rows because
@@ -1257,8 +1334,13 @@ QtObject {
       var card = root.roomReadingCard(root.roomReadings[i])
       if (card.areaId) mapping["room_reading:" + root.roomReadings[i]] = card.areaId
     }
-    return EntityStore.computeTabs(
+    var tabs = EntityStore.computeTabs(
       selected, root.groupByArea, root.areaNames, mapping)
+    var imported = []
+    root.importedViews.forEach(function(view) {
+      imported = imported.concat(EntityStore.viewTabs(view))
+    })
+    return [tabs[0]].concat(imported, tabs.slice(1))
   }
 
   // `activeTab` is the saved intent, `effectiveTab` what exists right now.
@@ -1273,11 +1355,15 @@ QtObject {
   }
   property int tabsRevision: 0
 
+  readonly property var currentTab: root.tabs.find(function(tab) {
+    return tab.id === root.effectiveTab
+  }) || root.tabs[0]
+  readonly property var activeView: root.currentTab && root.currentTab.viewId
+    ? root.importedViews.find(function(view) { return view.id === root.currentTab.viewId }) || null
+    : null
+
   function entityIdsForActiveTab() {
-    for (var i = 0; i < root.tabs.length; i++) {
-      if (root.tabs[i].id === root.effectiveTab) return root.tabs[i].entityIds
-    }
-    return root.tabs.length ? root.tabs[0].entityIds : []
+    return root.currentTab ? root.currentTab.entityIds : []
   }
 
   function setActiveTab(tabId) {

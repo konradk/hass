@@ -24,6 +24,8 @@ Item {
 
   property bool opened: false
   property string tab: "connection"
+  readonly property bool wide: tab === "entities" || tab === "views"
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   // Local until Connect, so a half-typed URL never reaches the bridge.
   property string urlDraft: ""
@@ -91,17 +93,17 @@ Item {
     "menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2)))
 
   function open(payloadJson) {
-    root.opened = true
     root.resetDrafts()
     try {
       var payload = payloadJson ? JSON.parse(payloadJson) : {}
       if (payload.tab === "entities" || payload.tab === "connection"
-          || payload.tab === "general") {
+          || payload.tab === "general" || payload.tab === "views") {
         root.tab = payload.tab
       }
     } catch (e) {
       // Not worth refusing to open over.
     }
+    root.opened = true
     // Fresh on every open, not just the first: the answer can change between
     // sessions, and a stale one from an old network would suggest the wrong
     // name.
@@ -172,9 +174,9 @@ Item {
       // connection form is a handful of fields and would look stranded in it.
       // Both still yield to a small screen.
       readonly property int preferredWidth:
-        root.tab === "entities" ? Style.space(940) : Style.space(620)
+        root.wide ? Style.space(960) : Style.space(640)
       readonly property int preferredHeight:
-        root.tab === "entities" ? Style.space(620) : Style.space(560)
+        root.wide ? Style.space(620) : Style.space(560)
       width: Math.min(card.preferredWidth, window.width - Style.gapsOut * 2)
       height: Math.min(card.preferredHeight, window.height - Style.gapsOut * 2)
       radius: Style.cornerRadius
@@ -207,8 +209,11 @@ Item {
             textFormat: Text.PlainText
             id: heading
             anchors.left: parent.left
+            anchors.right: tabRow.left
+            anchors.rightMargin: Style.spacing.md
             anchors.verticalCenter: parent.verticalCenter
-            text: "Home Assistant settings"
+            elide: Text.ElideRight
+            text: strings.t("settings.title")
             color: root.foreground
             font.family: root.family
             font.pixelSize: Style.font.title
@@ -222,9 +227,10 @@ Item {
             foreground: root.foreground
             fontFamily: root.family
             fontSize: Style.font.caption
-            options: [{ value: "connection", label: "Connection" },
-                      { value: "general", label: "General" },
-                      { value: "entities", label: "Devices" }]
+            options: [{ value: "connection", label: strings.t("settings.connection") },
+                      { value: "general", label: strings.t("settings.general") },
+                      { value: "entities", label: strings.t("settings.devices") },
+                      { value: "views", label: strings.t("settings.views") }]
             value: root.tab
             onChanged: function(value) { root.tab = value }
           }
@@ -263,6 +269,16 @@ Item {
             active: root.tab === "entities"
             visible: active
             sourceComponent: entitiesTab
+          }
+
+          Loader {
+            anchors.fill: parent
+            active: root.opened && root.tab === "views" && !!root.service
+            visible: active
+            sourceComponent: ViewImport {
+              service: root.service
+              catalog: strings
+            }
           }
         }
       }
@@ -781,8 +797,8 @@ Item {
             id: favHeader
             anchors { top: parent.top; left: parent.left; right: parent.right }
             text: devices.favorites.length > 0
-              ? "IN THE PANEL · " + devices.favorites.length
-              : "IN THE PANEL"
+              ? strings.t("settings.favoritesCount").arg(Commons.I18n.formatNumber(devices.favorites.length))
+              : strings.t("settings.favorites")
             foreground: root.foreground
             fontFamily: root.family
           }

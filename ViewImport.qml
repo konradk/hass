@@ -1,0 +1,523 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "ConfigStore.js" as ConfigStore
+
+// This component exists only while Views is open. Dashboard previews and
+// selection drafts disappear when it closes. Only Save changes the panel.
+Item {
+  id: picker
+  required property var service
+  required property var catalog
+  readonly property color fg: Commons.Color.menu.text
+  readonly property color dim: Qt.darker(fg, 1.35)
+  readonly property string family: Style.font.menuFamily
+  readonly property var saved: service.importedViews
+
+  property var dashboards: []
+  property int dashboardIndex: -1
+  property var views: []
+  property var view: null
+  property string layoutMode: "sections"
+  property var excluded: ({})
+  property int pending: 0
+  property var reloadTarget: null
+  property bool autoPick: false
+  property bool managing: false
+  property bool confirming: false
+  property string notice: ""
+  readonly property var existing: view ? saved.find(function(v) { return v.id === picker.view.id }) : null
+  readonly property var ids: view ? view.entityIds : []
+  readonly property var selected: ids.filter(function(id) {
+    return !picker.excluded[id] && !!picker.service.states[id]
+  })
+  readonly property bool tooMany: selected.length > ConfigStore.MAX_VIEW_ITEMS
+  readonly property bool full: !existing && service.storedViews.length >= ConfigStore.MAX_VIEWS
+  readonly property bool canSave: managing
+    ? !!existing && layoutMode !== existing.layout
+    : service.connected && selected.length > 0 && !tooMany && !full
+
+  function choose(candidate) {
+    notice = ""
+    confirming = false
+    view = candidate || null
+    layoutMode = existing ? existing.layout : "sections"
+    var skip = Object.create(null)
+    if (existing && !managing) {
+      // A refresh should not silently add an entity previously unchecked.
+      ids.forEach(function(id) {
+        if (picker.existing.entityIds.indexOf(id) === -1) skip[id] = true
+      })
+    }
+    excluded = skip
+    preview.positionViewAtBeginning()
+    if (view) Qt.callLater(revealChoice)
+  }
+
+  function revealChoice() {
+    if (!view) return
+    var index = views.findIndex(function(v) { return v.id === picker.view.id })
+    if (index >= 0) viewList.positionViewAtIndex(index, ListView.Contain)
+  }
+
+  function showViews(items) {
+    views = items
+    var active = reloadTarget || service.activeView
+    choose((active && items.find(function(v) { return v.id === active.id })) || items[0])
+    if (!view) return
+    if (reloadTarget && view.id === reloadTarget.id) {
+      layoutMode = reloadTarget.layout
+      const skip = Object.assign({}, excluded)
+      reloadTarget.ids.forEach(function(id) {
+        if (picker.reloadTarget.excluded[id]) skip[id] = true
+        else delete skip[id]
+      })
+      excluded = skip
+    }
+    reloadTarget = null
+  }
+
+  function request(path) {
+    pending = service.requestDashboard(path)
+    if (!pending) notice = "views.error"
+    else timeout.restart()
+  }
+
+  function reload(newSession) {
+    // Keep an in-progress selection only for a user-requested refresh.
+    // Paths and IDs survive reordered dashboards and views.
+    const dashboard = dashboards[dashboardIndex]
+    reloadTarget = !newSession && (dashboard || managing) ? {
+      urlPath: dashboard ? dashboard.urlPath : null, id: view ? view.id : "",
+      layout: layoutMode, ids: ids, excluded: excluded
+    } : null
+    pending = 0
+    timeout.stop()
+    dashboards = []
+    dashboardIndex = -1
+    managing = false
+    showViews([])
+    if (service.connected) request()
+    else notice = "views.offline"
+  }
+
+  function selectDashboard(index, automatic) {
+    pending = 0
+    timeout.stop()
+    dashboardIndex = index
+    autoPick = automatic
+    managing = index < 0
+    if (managing) showViews(saved)
+    else {
+      showViews([])
+      request(dashboards[index].urlPath)
+    }
+  }
+
+  function receive(event) {
+    if (!pending || event.requestId !== pending) return
+    pending = 0
+    timeout.stop()
+    if (event.error) {
+      notice = "views.error"
+      return
+    }
+    if (event.ev === "dashboards") {
+      dashboards = ConfigStore.dashboardList(event.dashboards)
+      if (!dashboards.length) { notice = "views.empty"; return }
+      if (reloadTarget && reloadTarget.urlPath === null && saved.length) {
+        selectDashboard(-1, false)
+        return
+      }
+      const previous = reloadTarget || service.activeView || saved[0]
+      const preferred = previous ? dashboards.findIndex(function(d) {
+        return d.urlPath === previous.urlPath
+      }) : -1
+      selectDashboard(Math.max(0, preferred), preferred < 0)
+      return
+    }
+    if (dashboardIndex < 0 || event.urlPath !== dashboards[dashboardIndex].urlPath) return
+    var items = ConfigStore.dashboardViews(event.urlPath, event.views)
+    // The automatic Overview and Map often have no Lovelace views.
+    // Follow at most two alternatives, only on the initial open.
+    if (!items.length && autoPick && dashboardIndex < 2 && dashboardIndex + 1 < dashboards.length) {
+      selectDashboard(dashboardIndex + 1, true)
+      return
+    }
+    showViews(items)
+    if (!items.length) notice = "views.empty"
+  }
+
+  function setChecked(members, checked) {
+    var next = Object.assign({}, excluded)
+    members.forEach(function(id) {
+      if (checked) delete next[id]
+      else next[id] = true
+    })
+    excluded = next
+    notice = ""
+    confirming = false
+  }
+
+  function save() {
+    if (!canSave) return
+    confirming = false
+    if (managing) {
+      service.setViewLayout(view.id, layoutMode)
+      showViews(saved)
+    } else if (!service.importView(view, selected, layoutMode)) {
+      notice = "views.failed"
+      return
+    }
+    notice = "views.success"
+  }
+
+  function remove() {
+    if (!existing) return
+    if (!confirming) { confirming = true; return }
+    service.removeView(view.id)
+    if (managing && !saved.length) { reload(); return }
+    if (managing) showViews(saved)
+    else choose(view)
+    notice = "views.removed"
+  }
+
+  Component.onCompleted: reload()
+  Connections {
+    target: picker.service
+    function onConnectedChanged() { picker.reload(true) }
+    function onDashboardReceived(response) { picker.receive(response) }
+  }
+  Timer {
+    id: timeout
+    interval: 12000
+    onTriggered: { picker.pending = 0; picker.notice = "views.error" }
+  }
+
+  component LabelText: Text {
+    textFormat: Text.PlainText
+    font.family: Style.font.menuFamily
+    font.pixelSize: Style.font.bodySmall
+    color: Commons.Color.menu.text
+    elide: Text.ElideRight
+  }
+
+  component Action: Button {
+    fontFamily: Style.font.menuFamily
+    foreground: Commons.Color.menu.text
+    fontSize: Style.font.bodySmall
+    focusable: true
+    bordered: true
+    opacity: enabled ? 1 : 0.45
+  }
+
+  Item {
+    id: source
+    anchors { top: parent.top; left: parent.left; right: parent.right }
+    height: Math.max(dropdown.implicitHeight, refresh.implicitHeight)
+    LabelText {
+      id: dashboardLabel
+      anchors.verticalCenter: parent.verticalCenter
+      text: picker.catalog.t("views.source")
+      color: picker.dim
+    }
+    Dropdown {
+      id: dropdown
+      anchors { left: dashboardLabel.right; leftMargin: Style.spacing.lg; verticalCenter: parent.verticalCenter }
+      width: Math.max(Style.space(70), Math.min(Style.space(320),
+        parent.width - x - refresh.width - (layoutChoice.visible ? layoutChoice.width : 0) - Style.spacing.huge))
+      showLabel: false
+      fontFamily: picker.family
+      foreground: picker.fg
+      options: {
+        var items = picker.dashboards.map(function(d, index) {
+          return { value: String(index), label: d.title }
+        })
+        if (picker.saved.length) items.push({ value: "-1",
+          label: picker.catalog.t("views.saved").arg(Commons.I18n.formatNumber(picker.saved.length)) })
+        return items
+      }
+      // Dropdown writes value itself when the user chooses an option.
+      Binding on value {
+        value: picker.dashboardIndex >= 0 || picker.managing ? String(picker.dashboardIndex) : ""
+      }
+      onChanged: function(value) {
+        picker.reloadTarget = null
+        picker.selectDashboard(Number(value), false)
+      }
+    }
+    Action {
+      id: refresh
+      anchors { left: dropdown.right; leftMargin: Style.spacing.md; verticalCenter: parent.verticalCenter }
+      text: picker.catalog.t("views.reload")
+      enabled: picker.service.connected && !picker.pending
+      onClicked: picker.reload()
+    }
+    ButtonGroup {
+      id: layoutChoice
+      anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+      visible: !!picker.view && picker.view.sections.length > 1
+      foreground: picker.fg
+      fontFamily: picker.family
+      fontSize: Style.font.bodySmall
+      options: [{ value: "sections", label: picker.catalog.t("views.together") },
+                { value: "tabs", label: picker.catalog.t("views.split") }]
+      value: picker.layoutMode
+      onChanged: function(value) {
+        picker.layoutMode = value
+        picker.notice = ""
+        picker.confirming = false
+      }
+    }
+  }
+
+  Item {
+    id: body
+    anchors { top: source.bottom; bottom: rule.top; left: parent.left; right: parent.right }
+    anchors.topMargin: Style.spacing.xxl
+    anchors.bottomMargin: Style.spacing.lg
+
+    Item {
+      id: leftPane
+      anchors { top: parent.top; bottom: parent.bottom; left: parent.left }
+      width: Math.floor(parent.width * 0.365)
+      PanelSectionHeader {
+        y: (entityHeader.height - implicitHeight) / 2
+        text: picker.catalog.t("views.title")
+        foreground: picker.fg
+        fontFamily: picker.family
+      }
+      ListView {
+        id: viewList
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; top: parent.top }
+        anchors.topMargin: entityHeader.height + Style.spacing.md
+        clip: true
+        model: picker.views
+        spacing: Style.spacing.xxs
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        delegate: CursorSurface {
+          id: choice
+          required property var modelData
+          width: viewList.width
+          implicitHeight: labels.implicitHeight + Style.spacing.lg * 2
+          current: !!picker.view && picker.view.id === modelData.id
+          hasCursor: hover.hovered
+          foreground: picker.fg
+          HoverHandler { id: hover }
+          Column {
+            id: labels
+            anchors { verticalCenter: parent.verticalCenter; left: parent.left; right: mark.left }
+            anchors.leftMargin: Style.spacing.xl
+            spacing: Style.spacing.xxs
+            LabelText {
+              width: parent.width
+              text: choice.modelData.title
+              font.bold: choice.current
+            }
+            LabelText {
+              width: parent.width
+              text: {
+                var count = choice.modelData.entityIds.length
+                var summary = picker.catalog.tn("views.count", count).arg(Commons.I18n.formatNumber(count))
+                return choice.modelData.subview ? picker.catalog.t("views.subview") + " · " + summary : summary
+              }
+              color: picker.dim
+              font.pixelSize: Style.font.caption
+            }
+          }
+          LabelText {
+            id: mark
+            anchors { verticalCenter: parent.verticalCenter; right: parent.right; rightMargin: Style.spacing.xl }
+            text: picker.saved.some(function(v) { return v.id === choice.modelData.id }) ? "✓" : ""
+            color: Commons.Color.accent
+          }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: picker.choose(choice.modelData)
+          }
+        }
+      }
+    }
+
+    Item {
+      id: rightPane
+      anchors { top: parent.top; bottom: parent.bottom; left: leftPane.right; right: parent.right }
+      anchors.leftMargin: Style.spacing.huge
+      Item {
+        id: entityHeader
+        anchors { top: parent.top; left: parent.left; right: parent.right }
+        height: Style.spacing.controlHeight
+        PanelSectionHeader {
+          anchors { left: parent.left; right: checks.left; verticalCenter: parent.verticalCenter }
+          elide: Text.ElideRight
+          text: picker.catalog.t("views.selection")
+            .arg(Commons.I18n.formatNumber(picker.selected.length))
+            .arg(Commons.I18n.formatNumber(picker.ids.length))
+          foreground: picker.fg
+          fontFamily: picker.family
+        }
+        Row {
+          id: checks
+          anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+          spacing: Style.spacing.md
+          visible: !picker.managing && picker.ids.length > 0
+          Action {
+            text: picker.catalog.t("views.all")
+            onClicked: picker.setChecked(picker.ids, true)
+          }
+          Action {
+            text: picker.catalog.t("views.none")
+            onClicked: picker.setChecked(picker.ids, false)
+          }
+        }
+      }
+      LabelText {
+        anchors { left: parent.left; right: parent.right; top: entityHeader.bottom; topMargin: Style.spacing.xl }
+        visible: !!picker.view && !picker.ids.length
+        text: picker.catalog.t("views.noEntities")
+        wrapMode: Text.WordWrap
+        color: picker.dim
+      }
+      ListView {
+        id: preview
+        anchors { left: parent.left; right: parent.right; top: entityHeader.bottom; bottom: parent.bottom }
+        anchors.topMargin: Style.spacing.md
+        clip: true
+        spacing: Style.spacing.xxs
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        model: {
+          var groups = picker.view ? picker.view.sections : []
+          var result = []
+          if (!groups.length) groups = [{ title: "", entityIds: picker.ids }]
+          groups.forEach(function(group) {
+            group.entityIds.forEach(function(id, i) {
+              result.push({ entityId: id, heading: i === 0 ? group.title : "",
+                            members: i === 0 ? group.entityIds : [] })
+            })
+          })
+          return result
+        }
+        delegate: Column {
+          id: entry
+          required property var modelData
+          readonly property string entityId: modelData.entityId
+          readonly property bool available: !!picker.service.states[entityId]
+          readonly property bool checked: available && !picker.excluded[entityId]
+          width: preview.width
+          Item {
+            visible: entry.modelData.heading !== ""
+            width: parent.width
+            height: visible ? Style.spacing.controlHeight : 0
+            PanelSectionHeader {
+              anchors { left: parent.left; right: groupChoice.left; verticalCenter: parent.verticalCenter }
+              text: entry.modelData.heading.toUpperCase()
+              elide: Text.ElideRight
+              foreground: picker.fg
+              fontFamily: picker.family
+            }
+            Button {
+              id: groupChoice
+              anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+              visible: !picker.managing && picker.view && picker.view.sections.length > 1
+              readonly property bool anySkipped: entry.modelData.members.some(function(id) {
+                return !!picker.excluded[id] && !!picker.service.states[id]
+              })
+              text: picker.catalog.t(anySkipped ? "views.addSection" : "views.skipSection")
+              fontFamily: picker.family
+              fontSize: Style.font.caption
+              foreground: picker.dim
+              onClicked: picker.setChecked(entry.modelData.members, anySkipped)
+            }
+          }
+          CursorSurface {
+            width: parent.width
+            implicitHeight: description.implicitHeight + Style.spacing.md * 2
+            hasCursor: rowHover.hovered && enabled
+            enabled: entry.available && !picker.managing
+            opacity: entry.available ? 1 : 0.65
+            HoverHandler { id: rowHover }
+            LabelText {
+              id: check
+              anchors { left: parent.left; leftMargin: Style.spacing.lg; verticalCenter: parent.verticalCenter }
+              width: Style.space(24)
+              font.pixelSize: Style.font.heading
+              text: entry.checked ? "󰄲" : "󰄱"
+              color: entry.checked ? Commons.Color.accent : picker.dim
+            }
+            Column {
+              id: description
+              anchors { left: check.right; right: parent.right; verticalCenter: parent.verticalCenter }
+              anchors.rightMargin: Style.spacing.lg
+              spacing: Style.spacing.xxs
+              LabelText {
+                width: parent.width
+                text: picker.service.displayName(entry.entityId)
+              }
+              LabelText {
+                width: parent.width
+                font.pixelSize: Style.font.caption
+                text: entry.available ? entry.entityId : picker.catalog.t("views.missing")
+                color: picker.dim
+              }
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: picker.setChecked([entry.entityId], !entry.checked)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  PanelSeparator {
+    id: rule
+    anchors { left: parent.left; right: parent.right; bottom: footer.top }
+    anchors.bottomMargin: Style.spacing.lg
+  }
+  Item {
+    id: footer
+    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+    height: Math.max(message.implicitHeight, buttons.implicitHeight)
+    LabelText {
+      id: message
+      anchors { verticalCenter: parent.verticalCenter; left: parent.left; right: buttons.left }
+      anchors.rightMargin: Style.spacing.lg
+      color: picker.notice === "views.success" ? Commons.Color.accent : picker.fg
+      wrapMode: Text.WordWrap
+      text: {
+        if (picker.pending) return picker.catalog.t("views.loading")
+        if (picker.confirming) return picker.catalog.t("views.removing")
+        if (picker.service.configWriteFailed) return picker.catalog.t("views.failed")
+        if (picker.notice) return picker.catalog.t(picker.notice)
+        if (picker.tooMany) return picker.catalog.t("views.limit").arg(Commons.I18n.formatNumber(ConfigStore.MAX_VIEW_ITEMS))
+        if (picker.full) return picker.catalog.t("views.full").arg(Commons.I18n.formatNumber(ConfigStore.MAX_VIEWS))
+        if (picker.managing) return picker.catalog.t("views.savedHint")
+        return picker.catalog.t(picker.existing ? "views.existing" : "views.hint")
+      }
+    }
+    Row {
+      id: buttons
+      anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+      spacing: Style.spacing.lg
+      Action {
+        visible: !!picker.existing
+        text: picker.catalog.t(picker.confirming ? "views.confirm" : "views.remove")
+        foreground: picker.confirming ? Commons.Color.urgent : picker.fg
+        onClicked: picker.remove()
+      }
+      Action {
+        visible: !picker.managing || (!!picker.view && picker.view.sections.length > 1)
+        text: picker.catalog.t(picker.managing ? "views.apply" : picker.existing ? "views.update" : "views.import")
+        enabled: picker.canSave
+        selected: enabled
+        onClicked: picker.save()
+      }
+    }
+  }
+}

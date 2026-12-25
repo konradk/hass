@@ -26,7 +26,42 @@ With the panel open, `j`/`k` or `↑`/`↓` traverse device rows and their
 expanded controls. Inside expanded controls, `←`/`→` move between selectors;
 otherwise they switch area tabs. `enter` activates the selected row or opens
 the selected dropdown. `e` expands its controls, `s` opens settings, `r`
-refreshes, `esc` closes, and `tab` moves to the next bar panel.
+refreshes, `v` opens the view importer, `esc` closes, and `tab` moves to the
+next bar panel.
+
+## Import a dashboard view
+
+Open **Settings → Views**, choose a dashboard and click a view. Review the
+entities in their Home Assistant order. Click a row to exclude one entity
+or **Skip section** to exclude a whole group. Missing IDs are disabled.
+Choose how to display views with multiple sections.
+
+- **In one tab** shows the view with section headings above its devices.
+- **Separate tabs** puts each section on the tab strip. Use the arrows or
+  scroll the strip when it overflows.
+
+Click **Import view**. In the bar panel, the icon next to the gear switches
+between these layouts for the current view. Favorites, area groups and room
+cards are kept separately.
+
+The plugin reads dashboards on demand through the existing connection. The
+section layout and membership are a local snapshot. Entity states remain
+live. To pick up changes, open **Views**, reload the dashboard, check any
+new entities and click **Update view**. The dashboard and view paths identify
+the saved tab. A view without a path uses its position. A renamed path
+creates a new import. **Imported views** in the dashboard menu lets you
+manage saved views even when the original has gone away. Removing a view
+here only affects Omarchy. Saved views are scoped to the server origin.
+Changing the server address hides views for the other origin. Removing a
+connection also removes the views saved for it.
+
+The importer reads explicit entity IDs from cards, sections, badges,
+targets, nested stacks and some literal Markdown template references. It
+doesn't run templates or actions, evaluate visibility conditions, or
+reconstruct dashboards generated in the browser. Review the preview for
+custom cards. Duplicate entities appear in their first section. Unnamed
+sections use the first heading or a numbered label. A panel supports 32
+saved views of up to 256 entities each.
 
 ## What you can control
 
@@ -57,6 +92,7 @@ omarchy-shell hass favorite light.desk      # add to / remove from the panel
 omarchy-shell hass status
 omarchy-shell hass settings             # connection settings
 omarchy-shell hass devices              # device picker
+omarchy-shell hass views                # view importer
 ```
 
 ## Requirements
@@ -151,6 +187,7 @@ node    tests/test_model.js      # entity formatting and classification
 node    tests/test_row_model.js  # ListModel row projection
 node    tests/test_panel_state.js # pinned and temporary expansion state
 python3 tests/test_qml_style.py  # UI house style (fonts, palette, tokens)
+python3 tests/test_views.py      # isolated demo import if Omarchy is available
 ```
 
 ## Security
