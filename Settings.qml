@@ -24,6 +24,8 @@ Item {
 
   property bool opened: false
   property string tab: "connection"
+  readonly property bool wide: tab === "entities" || tab === "views"
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   // Local until Connect, so a half-typed URL never reaches the bridge.
   property string urlDraft: ""
@@ -91,17 +93,17 @@ Item {
     "menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2)))
 
   function open(payloadJson) {
-    root.opened = true
     root.resetDrafts()
     try {
       var payload = payloadJson ? JSON.parse(payloadJson) : {}
       if (payload.tab === "entities" || payload.tab === "connection"
-          || payload.tab === "general") {
+          || payload.tab === "general" || payload.tab === "views") {
         root.tab = payload.tab
       }
     } catch (e) {
       // Not worth refusing to open over.
     }
+    root.opened = true
     // Fresh on every open, not just the first: the answer can change between
     // sessions, and a stale one from an old network would suggest the wrong
     // name.
@@ -145,6 +147,11 @@ Item {
     }
   }
 
+  Connections {
+    target: root.service
+    function onConnectionRemoved() { root.resetDrafts() }
+  }
+
   PanelWindow {
     id: window
     visible: root.opened
@@ -172,9 +179,9 @@ Item {
       // connection form is a handful of fields and would look stranded in it.
       // Both still yield to a small screen.
       readonly property int preferredWidth:
-        root.tab === "entities" ? Style.space(940) : Style.space(620)
+        root.wide ? Style.space(960) : Style.space(640)
       readonly property int preferredHeight:
-        root.tab === "entities" ? Style.space(620) : Style.space(560)
+        root.wide ? Style.space(620) : Style.space(560)
       width: Math.min(card.preferredWidth, window.width - Style.gapsOut * 2)
       height: Math.min(card.preferredHeight, window.height - Style.gapsOut * 2)
       radius: Style.cornerRadius
@@ -207,8 +214,11 @@ Item {
             textFormat: Text.PlainText
             id: heading
             anchors.left: parent.left
+            anchors.right: tabRow.left
+            anchors.rightMargin: Style.spacing.md
             anchors.verticalCenter: parent.verticalCenter
-            text: "Home Assistant settings"
+            elide: Text.ElideRight
+            text: strings.t("settings.title")
             color: root.foreground
             font.family: root.family
             font.pixelSize: Style.font.title
@@ -222,9 +232,10 @@ Item {
             foreground: root.foreground
             fontFamily: root.family
             fontSize: Style.font.caption
-            options: [{ value: "connection", label: "Connection" },
-                      { value: "general", label: "General" },
-                      { value: "entities", label: "Devices" }]
+            options: [{ value: "connection", label: strings.t("settings.connection") },
+                      { value: "general", label: strings.t("settings.general") },
+                      { value: "entities", label: strings.t("settings.devices") },
+                      { value: "views", label: strings.t("settings.views") }]
             value: root.tab
             onChanged: function(value) { root.tab = value }
           }
@@ -264,6 +275,16 @@ Item {
             visible: active
             sourceComponent: entitiesTab
           }
+
+          Loader {
+            anchors.fill: parent
+            active: root.opened && root.tab === "views" && !!root.service
+            visible: active
+            sourceComponent: ViewImport {
+              service: root.service
+              catalog: strings
+            }
+          }
         }
       }
     }
@@ -293,6 +314,17 @@ Item {
         && (root.service.phase === "connecting" || root.service.phase === "error")
       readonly property bool paused: connectionPane.live && connectionPane.stalled
       readonly property bool keyringBusy: root.service && root.service.credentialBusy
+      readonly property string removalTarget: live && root.opened && !keyringBusy
+        ? root.service.baseUrl : ""
+      readonly property string removalLabel: Connection.normalizeOrigin(removalTarget)
+        || strings.t("settings.invalidAddress")
+      readonly property bool retryRemoval: live && root.service.removalSaveFailed
+      property bool confirmingRemoval: false
+      onRemovalTargetChanged: confirmingRemoval = false
+      Connections {
+        target: root
+        function onUrlDraftChanged() { connectionPane.confirmingRemoval = false }
+      }
       readonly property bool needsToken: root.service
         ? root.service.requiresTokenFor(root.urlDraft.trim()) : true
       readonly property bool validUrl: Connection.normalizeOrigin(root.urlDraft) !== ""
@@ -466,7 +498,7 @@ Item {
 
             Text {
               textFormat: Text.PlainText
-              text: root.service && root.service.configured && !root.service.demoMode
+              text: !connectionPane.needsToken
                 ? "Access token · leave blank to keep the stored one"
                 : "Long-lived access token"
               color: Commons.Color.muted
@@ -486,6 +518,7 @@ Item {
               textFormat: Text.PlainText
               width: connectionColumn.width
               visible: connectionPane.needsToken && root.urlDraft.trim().length > 0
+                && !connectionPane.retryRemoval
               text: "Changing the server origin requires entering its token again."
               color: Commons.Color.muted
               font.family: root.family
@@ -494,10 +527,23 @@ Item {
             }
           }
 
+          Text {
+            textFormat: Text.PlainText
+            width: connectionColumn.width
+            visible: connectionPane.confirmingRemoval || connectionPane.retryRemoval
+            text: strings.t(connectionPane.retryRemoval
+              ? "settings.removalFailed" : "settings.removalWarning").arg(connectionPane.removalLabel)
+            color: Commons.Color.urgent
+            font.family: root.family
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.Wrap
+          }
+
           Row {
             spacing: Style.spacing.xl
 
             Button {
+              visible: !connectionPane.confirmingRemoval
               bordered: true   // Ui/Button is flat otherwise, reading as a label
               text: "Connect"
               opacity: connectionPane.canConnect ? 1.0 : 0.45
@@ -507,16 +553,20 @@ Item {
             }
 
             Button {
-              visible: connectionPane.trying
+              visible: connectionPane.trying || connectionPane.confirmingRemoval
               bordered: true
-              text: "Cancel"
+              text: strings.t("settings.cancel")
               foreground: root.foreground
               fontFamily: root.family
-              onClicked: root.service.cancelConnection()
+              onClicked: {
+                if (connectionPane.confirmingRemoval) connectionPane.confirmingRemoval = false
+                else root.service.cancelConnection()
+              }
             }
 
             Button {
-              visible: connectionPane.paused
+              visible: connectionPane.paused && !connectionPane.confirmingRemoval
+                && !connectionPane.retryRemoval && !connectionPane.keyringBusy
               bordered: true
               text: "Retry"
               foreground: root.foreground
@@ -525,17 +575,21 @@ Item {
             }
 
             Button {
+              visible: !!connectionPane.removalTarget
               bordered: true
-              text: "Remove"
-              opacity: (root.service && root.service.configured
-                        && !connectionPane.keyringBusy) ? 1.0 : 0.45
-              foreground: root.foreground
+              text: strings.t(connectionPane.retryRemoval ? "settings.retryRemoval"
+                : connectionPane.confirmingRemoval ? "settings.confirmRemoval" : "settings.remove")
+              foreground: connectionPane.confirmingRemoval ? Commons.Color.urgent : root.foreground
               fontFamily: root.family
               onClicked: {
-                if (!root.service || !root.service.configured
-                    || connectionPane.keyringBusy) return
+                if (!connectionPane.removalTarget) return
+                if (!connectionPane.confirmingRemoval && !connectionPane.retryRemoval) {
+                  connectionPane.confirmingRemoval = true
+                  return
+                }
+                connectionPane.confirmingRemoval = false
+                root.tokenDraft = ""
                 root.service.removeConnection()
-                root.resetDrafts()
               }
             }
           }
@@ -781,8 +835,8 @@ Item {
             id: favHeader
             anchors { top: parent.top; left: parent.left; right: parent.right }
             text: devices.favorites.length > 0
-              ? "IN THE PANEL · " + devices.favorites.length
-              : "IN THE PANEL"
+              ? strings.t("settings.favoritesCount").arg(Commons.I18n.formatNumber(devices.favorites.length))
+              : strings.t("settings.favorites")
             foreground: root.foreground
             fontFamily: root.family
           }

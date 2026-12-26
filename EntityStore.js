@@ -203,3 +203,90 @@ function computeTabs(favorites, groupByArea, areaNames, entityArea) {
   }
   return grouped.length ? [favoritesTab].concat(grouped) : [favoritesTab]
 }
+
+// A view always keeps the same primary tab ID. Switching to tabs selects
+// its first section. Inline headings decorate rows without claiming a cursor
+// position or duplicating a control in the ListModel.
+function viewTabs(view) {
+  var groups = view.sections
+  // Keep the split preference for a later refresh, but a single section
+  // always uses the view title since there is no layout switch in that case.
+  if (groups.length > 1 && view.layout === "tabs") {
+    return groups.map(function(section, i) {
+      return {
+        id: view.id + (i ? ":" + i : ""), viewId: view.id,
+        title: section.title, entityIds: section.entityIds,
+        blockedIds: view.blockedIds, links: (view.links || []).concat(section.links || [])
+      }
+    })
+  }
+  var ids = []
+  var headings = dictionary()
+  var links = (view.links || []).slice()
+  groups.forEach(function(section) {
+    if (section.entityIds.length && (groups.length > 1 || section.title !== view.title)) {
+      headings[section.entityIds[0]] = section.title
+    }
+    ids = ids.concat(section.entityIds)
+    links = links.concat(section.links || [])
+  })
+  return [{
+    id: view.id, viewId: view.id, title: view.title,
+    entityIds: groups.length ? ids : view.entityIds, headings: headings,
+    blockedIds: view.blockedIds, links: links
+  }]
+}
+
+function isShortcut(link) {
+  return link.standalone || (!link.entityId && !(link.sourceIds && link.sourceIds.length))
+}
+
+// Resolve only links present on the current page, never a URL or an action.
+// The trail is transient. A refresh can remove a link or its destination.
+function viewNavigation(tab, view, trail) {
+  var targets = dictionary()
+  var pages = view && view.subviews || []
+  pages.forEach(function(page) { targets[page.path] = page })
+  if (view && view.subview) targets[view.path] = view
+  var current = tab
+  var titles = []
+  var links = []
+  for (var i = 0; current; i++) {
+    links = (current.links || []).filter(function(link) { return !!targets[link.path] })
+    if (i >= trail.length) break
+    var routes = links.filter(function(link) { return link.path === trail[i] })
+    var next = routes.find(isShortcut) || routes[0]
+    if (!next) break
+    titles.push(next.title)
+    current = viewTabs(targets[next.path])[0]
+  }
+  var actions = dictionary()
+  var settings = dictionary()
+  var buttons = []
+  var seen = dictionary()
+  // An omitted target must not turn a navigation-only tile into a switch.
+  var blocked = dictionary()
+  var disabled = current && current.blockedIds || []
+  disabled.forEach(function(id) { blocked[id] = true })
+  var sourceLinks = current && current.links || []
+  var destinations = dictionary()
+  sourceLinks.forEach(function(link) {
+    var ids = link.sourceIds || []
+    ids.forEach(function(id) {
+      if (!targets[link.path] || (destinations[id] && destinations[id] !== link.path))
+        blocked[id] = true
+      destinations[id] = link.path
+    })
+  })
+  links.forEach(function(link) {
+    if (link.entityId) settings[link.entityId] = link
+    var sources = link.sourceIds || []
+    sources.forEach(function(id) { if (!blocked[id]) actions[id] = link })
+    if (isShortcut(link) && !seen[link.path]) {
+      buttons.push(link)
+      seen[link.path] = true
+    }
+  })
+  return { page: current, titles: titles, links: links, buttons: buttons,
+           settings: settings, actions: actions, blocked: blocked }
+}

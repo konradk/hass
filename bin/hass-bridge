@@ -31,6 +31,8 @@ Commands (stdin)
      "entity_id":"light.x","data":{"brightness_pct":40},"tag":"..."}
     {"op":"refresh"}       re-request the full state snapshot
     {"op":"registries"}    re-request area/entity/device registries
+    {"op":"dashboards","generation":7,"requestId":1}
+    {"op":"dashboard","generation":7,"requestId":2,"urlPath":""}
     {"op":"shutdown"}
 
 Events (stdout)
@@ -44,6 +46,14 @@ Events (stdout)
     {"ev":"removed","entity_id":"..."}        entity disappeared
     {"ev":"registries","areas":[...],"entities":[...],"devices":[...]}
     {"ev":"config","unit_temperature":"°C"}   instance-wide unit system
+    {"ev":"dashboards","requestId":1,"dashboards":[{"urlPath":"","title":"Home"}]}
+    {"ev":"dashboard","requestId":2,"urlPath":"",
+     "views":[{"title":"Room","path":"0","entityIds":["light.x"]}]}
+        Views and sections may also include links to other subviews by
+        internal path, with an optional climate entityId and tap sourceIds.
+        A shared link may also be standalone. blockedIds marks entities
+        whose primary navigation cannot safely resolve to one destination.
+        On failure, error replaces dashboards or views. No card data is sent.
     {"ev":"result","tag":"...","ok":true,"error":"...",
      "errorKind":"command"}
     {"ev":"log","level":"info|warn","msg":"..."}
@@ -69,6 +79,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from typing import NamedTuple
 
 # Runtime bytecode doesn't belong in the plugin checkout and isn't useful for
 # a small long-lived helper. Set this before loading the vendored package.
@@ -180,6 +191,415 @@ def current_wifi_ssid():
 
 def now():
     return time.monotonic()
+
+
+# Lovelace is read only and on demand. A dashboard can contain arbitrary
+# templates, signed URLs and action payloads. Project only explicit references
+# here so the full configuration never leaves the bridge.
+def dashboard_path(value, token):
+    return (isinstance(value, str) and len(value) <= 255
+            and not (token and token in value)
+            and re.fullmatch(r"[a-zA-Z0-9_-]*", value) is not None)
+
+
+def dashboard_title(value, fallback, token):
+    if not isinstance(value, str) or (token and token in value):
+        return fallback
+    title = value.strip()[:128]
+    return title if title and title.isprintable() else fallback
+
+
+def dashboard_list(result, token):
+    if not isinstance(result, list) or len(result) > 128:
+        raise ValueError
+    # Older servers omit the default dashboard. Newer ones also list it
+    # under "lovelace", an alias of url_path: null.
+    dashboards = {"": "Overview"}
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        path = item.get("url_path")
+        if not dashboard_path(path, token):
+            continue
+        if path in ("", "lovelace"):
+            dashboards[""] = dashboard_title(item.get("title"), "Overview", token)
+        else:
+            dashboards.setdefault(path, dashboard_title(item.get("title"), path[:128], token))
+    if len(dashboards) > 128:
+        raise ValueError
+    return [{"urlPath": path, "title": title} for path, title in dashboards.items()]
+
+
+# Only walk known card containers and entity fields. In particular, never
+# treat a condition, a filter, a service name or an arbitrary string as an ID.
+ENTITY_FIELDS = {
+    "badges", "children", "buttons", "series", "entities", "entity_ids",
+    "statistics", "calendars",
+    "entity", "entity_id", "camera_image", "camera_entity", "state_entity",
+    "graph_entity", "temperature_entity", "weather_entity", "statistic",
+}
+ACTION_FIELDS = {
+    "tap_action", "hold_action", "double_tap_action", "icon_tap_action",
+    "icon_hold_action", "icon_double_tap_action",
+}
+CARD_FIELDS = ENTITY_FIELDS | ACTION_FIELDS | {
+    "header", "sections", "cards", "card", "footer", "elements", "chips",
+    "chip", "sub_button", "features", "rows", "grid", "target",
+}
+
+
+# Recognize a small set of static Jinja references in Markdown cards. Never
+# render a template (locally or via HA). Keep quoted text together so prose
+# cannot accidentally look like a states.foo.bar access.
+JINJA_OPEN = re.compile(r"\{[{%#]")
+JINJA_TOKEN = re.compile(r"""'(?:\\.|[^'\\])*'?|"(?:\\.|[^"\\])*"?|[\w.]+|\S""", re.S)
+ENTITY_FUNCTIONS = {"states", "state_attr", "is_state", "is_state_attr",
+                    "has_value", "state_translated"}
+
+
+def markdown_entities(text):
+    if len(text) > 256 * 1024:
+        raise ValueError
+    offset = 0
+    while start := JINJA_OPEN.search(text, offset):
+        kind = start.group()[1]
+        end = text.find("}}" if kind == "{" else kind + "}", start.end())
+        if end < 0:
+            break
+        offset = end + 2
+        if kind == "#":
+            continue
+        words = JINJA_TOKEN.findall(text, start.end(), end)
+        stack = []
+        for i, word in enumerate(words):
+            if word in ("[", "(", "{"):
+                stack.append(word)
+            elif word in ("]", ")", "}") and stack:
+                stack.pop()
+            elif word.startswith("states."):
+                yield ".".join(word.split(".", 3)[1:3])
+            elif word[0] in ("'", '"') and i and i + 1 < len(words):
+                before, after = words[i - 1], words[i + 1]
+                # First argument to a state helper, literal list member,
+                # or a key in an entity-to-label mapping.
+                if ((i >= 2 and words[i - 2] in ENTITY_FUNCTIONS
+                     and before == "(" and after in (",", ")"))
+                        or (stack and stack[-1] == "[" and before in ("[", ",")
+                            and after in (",", "]"))
+                        or (stack and stack[-1] == "{" and before in ("{", ",")
+                            and after == ":")):
+                    yield word[1:-1]
+
+
+def navigation_title(value, fallback, token):
+    title = dashboard_title(value, "", token)
+    # Reject template and URL syntax including signed relative paths. Keep
+    # ordinary punctuation such as "Zone #2", "Day / Night" or "Heat < 18 °C?".
+    if (not title or any(marker in title for marker in ("{", "[[", "://"))
+            or re.search(r"</?[A-Za-z]|\?\S|(?:^|\S)#\S|(?:^|\s)(?:\.{1,2})?/\S", title)):
+        return fallback
+    return title
+
+
+def section_title(section, index, token):
+    title = navigation_title(section.get("title"), "", token)
+    if not title and isinstance(section.get("cards"), list):
+        for card in section["cards"]:
+            if isinstance(card, dict) and card.get("type") == "heading":
+                title = navigation_title(card.get("heading"), "", token)
+                if title:
+                    break
+    return title or "Section %d" % (index + 1)
+
+
+def dashboard_view_paths(source, token):
+    # These are persistent import keys. Only count occurrences of the same
+    # source path so that adding an unrelated view cannot change an old key.
+    paths = []
+    occurrences = {}
+    for index, view in enumerate(source):
+        if not isinstance(view, dict):
+            raise ValueError
+        path = view.get("path")
+        if (not isinstance(path, str) or len(path) > 255 or (token and token in path)
+                or not re.fullmatch(r"[a-zA-Z0-9_.-]+", path) or path in (".", "..")):
+            paths.append(f"~i~{index}")
+            continue
+
+        # A literal path cannot contain '~'. Old numeric IDs could be explicit
+        # paths or positions, and room-2 could be a duplicate or a literal.
+        # Neither kind of import should take over an ambiguous legacy tab.
+        occurrences[path] = count = occurrences.get(path, 0) + 1
+        base, _, suffix = path.rpartition("-")
+        # Older previews used str(index), or base[:251] + "-" + str(n).
+        positional = re.fullmatch(r"0|[1-9][0-9]{0,2}", path) and int(path) < 128
+        suffixed = (base not in ("", ".", "..") and len(base) <= 251
+                    and suffix.isdecimal() and not suffix.startswith("0")
+                    and 2 <= int(suffix) <= 128)
+        if count > 1:
+            paths.append(f"~d~{count}~{path}")
+        elif positional or suffixed:
+            paths.append("~p~" + path)
+        else:
+            paths.append(path)
+    return paths
+
+
+def dashboard_targets(source, paths, url_path, token):
+    # Match exact frontend routes. Never emit a URL or guess a destination
+    # from a title. Duplicate routes are ambiguous even across view types.
+    targets = {}
+    for i, view in enumerate(source):
+        route = view.get("path")
+        if route in (None, ""):
+            route = str(i)
+        elif paths[i].startswith("~i~"):
+            continue  # Invalid explicit path, not a pathless view.
+        location = f"/{url_path or 'lovelace'}/{route}"
+        if location in targets or view.get("subview") is not True:
+            targets[location] = None
+        else:
+            targets[location] = {
+                "path": paths[i],
+                "title": navigation_title(view.get("title"), f"View {i + 1}", token)}
+    return targets
+
+
+def valid_dashboard_entity(value, token):
+    return (isinstance(value, str) and len(value) <= 255
+            and re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", value)
+            and not (token and token in value))
+
+
+class NavigationReference(NamedTuple):
+    target: dict | None
+    name: str
+    entity: str
+    primary: bool = False
+    tile: bool = False
+    passive: bool = False
+
+
+def navigation_reference(card, key, targets, current_path, token):
+    location = card[key].get("navigation_path")
+    target = targets.get(location) if isinstance(location, str) else None
+    if target and target["path"] == current_path:
+        target = None
+    entity = card.get("entity") or card.get("entity_id")
+    name = "" if entity else navigation_title(card.get("name"), "", token)
+    # Keep unresolved actions as blockers for stack inference.
+    return NavigationReference(target, name, entity if valid_dashboard_entity(entity, token) else "",
+                               key == "tap_action", card.get("type") == "tile")
+
+
+def attach_dashboard_links(groups, controls):
+    # An entity appears only once in the panel. Check associations across
+    # the whole view, but keep link order and button labels local to each group.
+    climates = {}
+    destinations = {}
+    taps = {}
+    for _, refs in groups:
+        for ref in refs:
+            if not ref.entity or ref.passive:
+                continue
+            path = ref.target["path"] if ref.target else None
+            # A different hold or icon action doesn't change a primary tap.
+            # A second tap to an unknown location does make it ambiguous.
+            if ref.primary:
+                taps.setdefault(ref.entity, set()).add(path)
+            if ref.entity.startswith("climate."):
+                destinations.setdefault(ref.entity, set()).add(path)
+                if path:
+                    climates.setdefault(path, set()).add(ref.entity)
+
+    for block, refs in groups:
+        links = {}
+        labels = {}
+        blocked = {}
+        references = {}
+        for ref in refs:
+            if ref.passive:
+                if ref.entity not in taps and ref.entity not in controls:
+                    blocked[ref.entity] = None
+                continue
+            primary = ref.primary and bool(ref.entity)
+            if primary and (not ref.target or len(taps[ref.entity]) != 1):
+                blocked[ref.entity] = None
+            if not ref.target:
+                continue
+            path = ref.target["path"]
+            link = links.setdefault(path, ref.target.copy())
+            if ref.name:
+                link["title"] = labels.setdefault(path, ref.name)
+            references.setdefault(path, set()).add(ref.entity)
+            if (ref.entity.startswith("climate.") and len(destinations[ref.entity]) == 1
+                    and len(climates[path]) == 1):
+                link["entityId"] = ref.entity
+            if primary and ref.entity not in blocked:
+                link.setdefault("sourceIds", {})[ref.entity] = None
+        if blocked:
+            block["blockedIds"] = list(blocked)
+        if links:
+            for path, link in links.items():
+                if "sourceIds" in link:
+                    link["sourceIds"] = list(link["sourceIds"])
+                # Preserve independent buttons and fallback routes even if
+                # another card linking here is later deselected.
+                associated = set(link.get("sourceIds", ()))
+                if "entityId" in link:
+                    associated.add(link["entityId"])
+                if associated and references[path] - associated:
+                    link["standalone"] = True
+            block["links"] = list(links.values())
+
+
+def dashboard_views(result, token, url_path=""):
+    if not isinstance(result, dict):
+        raise ValueError
+    if isinstance(result.get("strategy"), dict) and "views" not in result:
+        return []  # Auto-generated by HA's frontend, no static views to import.
+    source = result.get("views")
+    if not isinstance(source, list) or len(source) > 128 or not dashboard_path(url_path, token):
+        raise ValueError
+
+    paths = dashboard_view_paths(source, token)
+    targets = dashboard_targets(source, paths, url_path, token)
+    nodes = navigation_count = other_actions = 0
+
+    def collect(value, ids, refs, field="", depth=0, passive=False):
+        nonlocal nodes, navigation_count, other_actions
+        nodes += 1
+        if depth > 48 or nodes > 65536:
+            raise ValueError
+        if isinstance(value, list):
+            previous = None
+            for child in value:
+                # A climate tile can be followed by a stack of conditional
+                # status tiles, all opening the same settings subview.
+                if previous and isinstance(child, dict) and child.get("type") == "vertical-stack":
+                    start = len(refs)
+                    before = other_actions
+                    stack_ids = {}
+                    collect(child, stack_ids, refs, field, depth + 1)
+                    ids.update(stack_ids)
+                    if len(ids) > 4096:
+                        raise ValueError
+                    stack = [ref for ref in refs[start:] if not ref.passive]
+                    # Ignore passive readings. An independent control in the
+                    # same stack makes proximity an unreliable association.
+                    statuses = {r.entity for r in stack}
+                    if (stack and stack[0].target and other_actions == before
+                            and any(r.primary for r in stack)
+                            and all(r.tile and r.entity and r.target is stack[0].target for r in stack)
+                            and all(e == previous or e.startswith(("sensor.", "binary_sensor."))
+                                    or (e in statuses and not e.startswith("climate.")) for e in stack_ids)):
+                        refs.append(NavigationReference(stack[0].target, "", previous))
+                else:
+                    collect(child, ids, refs, field, depth + 1, passive)
+                previous = None
+                if (field == "cards" and refs is not None and isinstance(child, dict)
+                        and child.get("type") == "tile"):
+                    entity = child.get("entity")
+                    if valid_dashboard_entity(entity, token) and entity.startswith("climate."):
+                        previous = entity
+        elif isinstance(value, dict):
+            tap = value.get("tap_action")
+            navigates = refs is not None and isinstance(tap, dict) and tap.get("action") == "navigate"
+            if isinstance(tap, dict) and tap.get("action") not in (None, "none"):
+                passive = False  # The nested card declares its own action.
+            owner = value.get("entity") or value.get("entity_id")
+            for key, child in value.items():
+                if refs is not None and key in ACTION_FIELDS:
+                    action = child.get("action") if isinstance(child, dict) else None
+                    if action == "navigate":
+                        navigation_count += 1
+                        if navigation_count > 4096:
+                            raise ValueError
+                        refs.append(navigation_reference(value, key, targets, item["path"], token))
+                    elif action not in ("none", "more-info"):
+                        other_actions += 1
+                if key in CARD_FIELDS or (field == "sub_button" and key in ("main", "bottom")):
+                    nested = None if key in ACTION_FIELDS or key == "target" else refs
+                    # Only a single direct entity can own a tap. Extra
+                    # readings on the card are passive, whereas a nested
+                    # card's own tap and secondary action targets are separate.
+                    direct = navigates and key in ("entity", "entity_id") and isinstance(child, str)
+                    extra = (navigates or passive) and key in ENTITY_FIELDS and not (direct and child == owner)
+                    collect(child, ids, nested, key, depth + 1, extra)
+                elif (key == "row" and value.get("type") == "conditional"
+                      and isinstance(child, (str, dict))):
+                    collect(child, ids, refs, "entity", depth + 1)
+                elif (field in ACTION_FIELDS and key in ("service_data", "data")
+                      and isinstance(child, dict)):
+                    collect(child.get("entity_id"), ids, None, "entity_id", depth + 1)
+                elif (key == "content" and value.get("type") == "markdown"
+                      and isinstance(child, str)):
+                    for entity_id in markdown_entities(child):
+                        context = refs if navigates or passive else None
+                        collect(entity_id, ids, context, "entity_id", depth + 1, navigates or passive)
+        elif field in ENTITY_FIELDS and valid_dashboard_entity(value, token):
+            if passive and refs is not None:
+                navigation_count += 1
+                if navigation_count > 4096:
+                    raise ValueError
+                refs.append(NavigationReference(None, "", value, passive=True))
+            elif refs is not None and field in ("entity", "entity_id", "entities", "badges"):
+                # An independent tile or entities row owns its normal
+                # controls, even if a different card also displays its state.
+                controls.add(value)
+            if value not in ids:
+                if len(ids) >= 4096:
+                    raise ValueError
+                ids[value] = None
+
+    views = []
+    view_refs = section_refs = section_count = 0
+    for index, view in enumerate(source):
+        item = {"path": paths[index], "title": navigation_title(
+            view.get("title"), "View %d" % (index + 1), token)}
+        if view.get("subview") is True:
+            item["subview"] = True
+        ids = {}
+        refs = []
+        controls = set()
+        groups = [(item, refs)]
+        # Badges precede the cards regardless of the JSON field order.
+        if "badges" in view:
+            collect(view["badges"], ids, refs, "badges")
+        for key, child in view.items():
+            if key == "badges":
+                continue
+            if key == "sections" and isinstance(child, list):
+                section_count += len(child)
+                if section_count > 128:
+                    raise ValueError
+                # A badge rendered before the sections can recur in a
+                # later tile. Preserve its first position during deduplication.
+                if ids and child:
+                    item["leadingCount"] = len(ids)
+                item["sections"] = []
+                for n, section in enumerate(child):
+                    if not isinstance(section, dict):
+                        raise ValueError
+                    members = {}
+                    section_links = []
+                    collect(section, members, section_links)
+                    section_refs += len(members)
+                    if section_refs > 4096:
+                        raise ValueError
+                    part = {"title": section_title(section, n, token), "entityIds": list(members)}
+                    item["sections"].append(part)
+                    groups.append((part, section_links))
+                    ids.update(members)
+            elif key in CARD_FIELDS:
+                collect(child, ids, refs, key)
+        view_refs += len(ids)
+        if view_refs > 4096:
+            raise ValueError
+        item["entityIds"] = list(ids)
+        attach_dashboard_links(groups, controls)
+        views.append(item)
+    return views
 
 
 class WebSocketError(Exception):
@@ -439,6 +859,25 @@ class DemoTransport:
             ])
         elif kind == "get_config":
             self._ok(msg_id, {"unit_system": {"temperature": "°C"}})
+        elif kind == "lovelace/dashboards/list":
+            self._ok(msg_id, [{"url_path": "demo-rooms", "title": "Rooms"}])
+        elif kind == "lovelace/config":
+            if obj.get("url_path") == "demo-rooms":
+                views = [{"title": area["name"], "path": area["area_id"],
+                          "cards": [{"type": "tile", "entity": eid}
+                                    for eid, (_, room) in DEMO_DEVICES.items()
+                                    if room == area["area_id"]]} for area in DEMO_AREAS]
+            else:
+                views = [
+                    {"title": "Lights", "cards": [{"type": "entities", "entities": [
+                        "light.living_room_lamp", "light.kitchen_pendant"]}]},
+                    {"title": "Comfort", "sections": [{"title": "Climate", "cards": [
+                        {"type": "tile", "entity": "climate.living_room_thermostat"},
+                        {"type": "tile", "entity": "fan.living_room_ceiling_fan"},
+                    ]}, {"title": "Readings", "cards": [
+                        {"type": "tile", "entity": "sensor.kitchen_temperature"}]}]},
+                ]
+            self._ok(msg_id, {"views": views})
         elif kind == "call_service":
             self._call_service(obj)
         else:
@@ -707,7 +1146,7 @@ class Bridge:
         obj.setdefault("protocolVersion", PROTOCOL_VERSION)
         if obj.get("ev") in {
                 "phase", "states", "state_changed", "removed",
-                "registries", "config", "result", "log"}:
+                "registries", "config", "result", "log", "dashboards", "dashboard"}:
             obj.setdefault("generation", self.generation)
         line = json.dumps(obj, ensure_ascii=False)
         with self._out_lock:
@@ -794,6 +1233,8 @@ class Bridge:
             self.refresh()
         elif op == "registries":
             self.request_registries()
+        elif op in ("dashboards", "dashboard"):
+            self.request_dashboard(command)
         elif op == "call_service":
             self.call_service(command)
         else:
@@ -930,6 +1371,47 @@ class Bridge:
             return None
         return msg_id
 
+    def request_dashboard(self, command):
+        generation = command.get("generation")
+        request_id = command.get("requestId")
+        if (type(generation) is not int or generation != self.generation
+                or type(request_id) is not int or not 0 <= request_id <= 2**31 - 1):
+            return
+        kind = command["op"]
+        reply = {"ev": kind, "requestId": request_id}
+        payload = {"type": "lovelace/dashboards/list"}
+        if kind == "dashboard":
+            path = command.get("urlPath")
+            if not dashboard_path(path, self.token):
+                self.emit({**reply, "error": "Invalid dashboard path."})
+                return
+            reply["urlPath"] = path
+            payload = {"type": "lovelace/config", "url_path": path or None}
+        msg_id = self.request(kind, payload) if self.phase == "connected" else None
+        if msg_id is None:
+            self.emit({**reply, "error": "Not connected to Home Assistant."})
+        else:
+            self.pending[msg_id]["dashboard_reply"] = reply
+
+    def finish_dashboard(self, reply, msg):
+        # A missing default config is normal for an autogenerated overview.
+        error = msg.get("error")
+        if msg.get("success") is not True:
+            if (reply.get("urlPath") == "" and isinstance(error, dict)
+                    and error.get("code") == "config_not_found"):
+                self.emit({**reply, "views": []})
+            else:
+                self.emit({**reply, "error": "Cannot read Home Assistant dashboards."})
+            return
+        try:
+            if reply["ev"] == "dashboards":
+                reply["dashboards"] = dashboard_list(msg.get("result"), self.token)
+            else:
+                reply["views"] = dashboard_views(msg.get("result"), self.token, reply["urlPath"])
+        except ValueError:
+            reply["error"] = "Invalid or oversized dashboard configuration."
+        self.emit(reply)
+
     def request_registries(self):
         self.registry_batch += 1
         batch = self.registry_batch
@@ -972,6 +1454,8 @@ class Bridge:
             if pending["tag"]:
                 self.emit_result(pending["tag"], False,
                                  "Home Assistant did not answer in time.")
+            elif "dashboard_reply" in pending:
+                self.emit({**pending["dashboard_reply"], "error": "Dashboard request timed out."})
             elif kind in ("areas", "entity_registry", "device_registry"):
                 self.log("warn", "request %s (%s) timed out" % (msg_id, kind))
                 self.finish_registry_part(
@@ -1134,6 +1618,8 @@ class Bridge:
         for pending in self.pending.values():
             if pending["tag"]:
                 self.emit_result(pending["tag"], False, "Connection lost.")
+            elif "dashboard_reply" in pending:
+                self.emit({**pending["dashboard_reply"], "error": "Connection lost."})
         self.pending = {}
 
     def schedule_retry(self, message, error_kind="connection"):
@@ -1207,10 +1693,15 @@ class Bridge:
 
     def handle_result(self, msg):
         msg_id = msg.get("id")
+        if type(msg_id) is not int:
+            return
         pending = self.pending.pop(msg_id, None)
         if pending is None:
             return
         if pending["epoch"] != self.transport_epoch:
+            return
+        if "dashboard_reply" in pending:
+            self.finish_dashboard(pending["dashboard_reply"], msg)
             return
         kind = pending["kind"]
         tag = pending["tag"]

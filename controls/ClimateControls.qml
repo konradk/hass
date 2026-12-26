@@ -55,7 +55,13 @@ Item {
   }
   readonly property int selectorCount: activeSelectors.length
 
-  signal selectorCursorRequested(int index)
+  function hoveredSelectorIndex(item, position) {
+    // Qt can send the previous selector's leave after the new one's enter.
+    // Both report hovered during that move, so check which one contains it.
+    return activeSelectors.findIndex(function(selector) {
+      return selector.triggerHovered && selector.contains(selector.mapFromItem(item, position))
+    })
+  }
 
   function selectorIndex(selector) {
     return control.activeSelectors.indexOf(selector)
@@ -262,9 +268,6 @@ Item {
         onModeSelected: function(mode) {
           control.hass.setClimateFanMode(control.entityId, mode)
         }
-        onSelectorHovered: {
-          control.selectorCursorRequested(control.selectorIndex(fanModeDropdown))
-        }
       }
 
       ClimateModeSelector {
@@ -282,9 +285,6 @@ Item {
         fontFamily: control.family
         onModeSelected: function(mode) {
           control.hass.setClimateHvacMode(control.entityId, mode)
-        }
-        onSelectorHovered: {
-          control.selectorCursorRequested(control.selectorIndex(hvacModeDropdown))
         }
       }
     }
@@ -314,9 +314,6 @@ Item {
         onModeSelected: function(mode) {
           control.hass.setClimatePresetMode(control.entityId, mode)
         }
-        onSelectorHovered: {
-          control.selectorCursorRequested(control.selectorIndex(presetModeDropdown))
-        }
       }
 
       ClimateModeSelector {
@@ -334,9 +331,6 @@ Item {
         fontFamily: control.family
         onModeSelected: function(mode) {
           control.hass.setClimateSwingMode(control.entityId, mode)
-        }
-        onSelectorHovered: {
-          control.selectorCursorRequested(control.selectorIndex(swingModeDropdown))
         }
       }
     }

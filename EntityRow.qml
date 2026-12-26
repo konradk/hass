@@ -11,7 +11,10 @@ import "Model.js" as Model
 CursorSurface {
   id: row
 
+  // Required-property delegates need to request the Repeater index by name.
+  required property int index
   required property string entityId
+  required property string sectionTitle
   required property string name
   required property string subtitle
   required property string badge
@@ -34,19 +37,25 @@ CursorSurface {
   property bool reserveExpandSlot: false
 
   signal expandToggled()
-  signal cursorRequested()
-  signal expandedControlCursorRequested(int index)
+  signal cursorRequested(int controlIndex)
+  signal subviewRequested(string path)
+  // An HA navigation tile may be backed by a switch. Opening it should
+  // never send a command to the helper that supplies its status.
+  readonly property var destination: hass ? hass.navigation.actions[entityId] : null
+  readonly property var details: hass ? hass.navigation.settings[entityId] : null
+  readonly property ClimateControls climate: expansion.item as ClimateControls
 
   property bool expanded: false
   property int expandedControlCursorIndex: -1
-  readonly property int expandedControlCount: row.domain === "climate"
-    && expansion.item !== null ? expansion.item.selectorCount : 0
-  readonly property bool expandedControlPopupOpen: row.domain === "climate"
-    && expansion.item !== null && expansion.item.popupOpen
+  readonly property int expandedControlCount: climate ? climate.selectorCount : 0
+  readonly property bool expandedControlPopupOpen: !!climate && climate.popupOpen
+
+  function containsBodyPoint(item, position) {
+    return rowMouse.contains(rowMouse.mapFromItem(item, position))
+  }
 
   function activateExpandedControl(index) {
-    if (row.domain !== "climate" || expansion.item === null) return false
-    return expansion.item.activateSelector(index)
+    return !!climate && climate.activateSelector(index)
   }
 
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
@@ -64,10 +73,11 @@ CursorSurface {
   current: expanded
   implicitHeight: layout.implicitHeight + Style.spacing.rowPaddingX
 
-  readonly property bool actionable: available
-    && (control !== "none" || expandable)
+  readonly property bool actionable: !!destination || (available
+    && (control !== "none" || expandable))
 
   readonly property string actionTooltip: {
+    if (destination) return destination.title
     if (!actionable) return ""
     if (expandable) return row.expanded ? "Collapse" : "Show controls"
     switch (control) {
@@ -79,6 +89,7 @@ CursorSurface {
   }
 
   function bodyClicked() {
+    if (destination) { subviewRequested(destination.path); return }
     if (!hass || !available) return
     if (expandable) expandToggled()
     else activate()
@@ -86,6 +97,7 @@ CursorSurface {
 
   // Keyboard Enter. Stays on/off, because `e` already expands.
   function activate() {
+    if (destination) { subviewRequested(destination.path); return }
     if (!hass || !available) return
     switch (control) {
     case "toggle": hass.toggleEntity(actionEntityId); break
@@ -108,9 +120,9 @@ CursorSurface {
   MouseArea {
     id: rowMouse
     anchors.fill: parent
+    anchors.topMargin: heading.visible ? heading.height + layout.spacing : 0
     hoverEnabled: true
     cursorShape: row.actionable ? Qt.PointingHandCursor : Qt.ArrowCursor
-    onContainsMouseChanged: if (containsMouse) row.cursorRequested()
     onClicked: row.bodyClicked()
   }
 
@@ -128,6 +140,16 @@ CursorSurface {
     anchors.leftMargin: Style.spacing.xl
     anchors.rightMargin: Style.spacing.xl
     spacing: Style.spacing.lg
+
+    PanelSectionHeader {
+      id: heading
+      visible: row.sectionTitle !== ""
+      width: parent.width
+      text: row.sectionTitle.toUpperCase()
+      elide: Text.ElideRight
+      foreground: row.fg
+      fontFamily: row.family
+    }
 
     // ---------- main line ----------
     Item {
@@ -202,16 +224,29 @@ CursorSurface {
         Text {
           textFormat: Text.PlainText
           anchors.verticalCenter: parent.verticalCenter
-          visible: row.control === "activate"
+          visible: !row.destination && row.control === "activate"
           text: "󰐊"                          // md-play
           color: row.available ? row.fg : row.inactive
           font.family: row.family
           font.pixelSize: Style.font.heading
         }
 
+        Loader {
+          anchors.verticalCenter: parent.verticalCenter
+          active: !!row.details && !row.destination
+          visible: active
+          sourceComponent: PanelActionButton {
+            iconText: "󰒓"
+            tooltipText: row.details ? row.details.title : ""
+            foreground: row.dim
+            fontFamily: row.family
+            onClicked: if (row.details) row.subviewRequested(row.details.path)
+          }
+        }
+
         ToggleSwitch {
           anchors.verticalCenter: parent.verticalCenter
-          visible: row.control === "toggle" || row.control === "lock"
+          visible: !row.destination && (row.control === "toggle" || row.control === "lock")
           checked: row.isOn
           busy: row.pending
           // cursorRing follows `interactive`; left on it draws a ring on top
@@ -228,14 +263,18 @@ CursorSurface {
 
         PanelActionButton {
           anchors.verticalCenter: parent.verticalCenter
-          visible: row.expandable || row.reserveExpandSlot
-          enabled: row.expandable
-          opacity: row.expandable ? 1.0 : 0.0
-          iconText: row.expanded ? "󰅃" : "󰅀"   // md-chevron_up / md-chevron_down
-          tooltipText: row.expanded ? "Collapse" : "Show controls"
+          visible: !!row.destination || row.expandable || row.reserveExpandSlot
+          enabled: !!row.destination || row.expandable
+          opacity: enabled ? 1.0 : 0.0
+          iconText: row.destination ? (Commons.I18n.rightToLeft ? "󰅁" : "󰅂")
+            : row.expanded ? "󰅃" : "󰅀"
+          tooltipText: row.destination ? row.destination.title : row.expanded ? "Collapse" : "Show controls"
           foreground: row.dim
           fontFamily: row.family
-          onClicked: row.expandToggled()
+          onClicked: {
+            if (row.destination) row.subviewRequested(row.destination.path)
+            else row.expandToggled()
+          }
         }
       }
     }
@@ -289,6 +328,20 @@ CursorSurface {
     }
   }
 
+  // Wheel scrolling can put a different device under a stationary mouse.
+  // Observe presses above the controls without taking their clicks or drags.
+  Item {
+    id: pressTarget
+    anchors.fill: rowMouse
+    PointHandler {
+      acceptedButtons: Qt.LeftButton
+      onActiveChanged: if (active) {
+        row.cursorRequested(row.climate
+          ? row.climate.hoveredSelectorIndex(pressTarget, point.position) : -1)
+      }
+    }
+  }
+
   Component {
     id: lightControls
     LightControls {
@@ -308,9 +361,6 @@ CursorSurface {
     ClimateControls {
       hass: row.hass; entityId: row.entityId; entity: row.entity; bar: row.bar
       selectorCursorIndex: row.expandedControlCursorIndex
-      onSelectorCursorRequested: function(index) {
-        row.expandedControlCursorRequested(index)
-      }
     }
   }
 

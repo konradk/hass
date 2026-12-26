@@ -59,6 +59,14 @@ QtObject {
   property var liveFavorites: []
   property var demoFavorites: []
   readonly property var favorites: root.demoMode ? root.demoFavorites : root.liveFavorites
+  // An unsuccessful URL edit must neither delete the previous server's
+  // views nor expose its controls against a different instance.
+  property var liveViews: []
+  property var demoViews: []
+  readonly property string viewScope: root.demoMode ? "demo" : root.currentOrigin()
+  readonly property var storedViews: root.demoMode ? root.demoViews : root.liveViews
+  readonly property var importedViews: root.demoMode ? root.demoViews : !root.viewScope ? []
+    : root.liveViews.filter(function(view) { return view.origin === root.viewScope })
   property var liveRoomReadings: []
   property var demoRoomReadings: []
   readonly property var roomReadings: root.demoMode
@@ -78,9 +86,12 @@ QtObject {
   property bool showEntityIcons: true
   property bool showPanelPinOnHover: false
 
-  // [{ id, title, entityIds }] — favorites, then areas, then "Other".
+  // Favorites, imported views, then optional area tabs for favorites.
   property var tabs: [{ id: "favorites", title: "Favorites", entityIds: [] }]
   property string activeTab: "favorites"
+  property var subviewTrail: []
+  onActiveTabChanged: root.subviewTrail = []
+  onViewScopeChanged: root.subviewTrail = []
 
   property Timer selectedTabSaveDebounce: Timer {
     interval: 300
@@ -97,13 +108,17 @@ QtObject {
 
   // ------------------------------------------------------------ config
 
+  property bool configWriteFailed: false
+  property bool resettingConfigCache: false
   property FileView configFile: FileView {
     path: root.configPath
     watchChanges: true
     printErrors: false
     atomicWrites: true
-    onLoaded: root.applyConfig(text())
-    onLoadFailed: root.applyConfig("")
+    onSaved: root.configWriteFailed = false
+    onSaveFailed: root.configWriteFailed = true
+    onLoaded: if (!root.resettingConfigCache) root.applyConfig(text())
+    onLoadFailed: if (!root.resettingConfigCache) root.applyConfig("")
     onFileChanged: reload()
   }
 
@@ -115,6 +130,8 @@ QtObject {
       demoMode: root.demoMode,
       favorites: root.liveFavorites.slice(),
       demoFavorites: root.demoFavorites.slice(),
+      views: root.liveViews,
+      demoViews: root.demoViews,
       roomReadings: root.liveRoomReadings.slice(),
       demoRoomReadings: root.demoRoomReadings.slice(),
       pinnedRoomReadings: root.livePinnedRoomReadings.slice(),
@@ -130,13 +147,30 @@ QtObject {
     }
   }
 
-  function saveConfig(patch) {
+  function saveConfig(patch, confirmWrite) {
     var config = ConfigStore.merge(root.currentConfig(), patch)
     var text = ConfigStore.serialize(config)
 
+    // FileView caches even a failed setText and skips identical writes.
+    // Refresh only its cache before retrying. An unreadable file during
+    // recovery must not reset the running connection or its settings.
+    if (confirmWrite && root.configWriteFailed) {
+      root.resettingConfigCache = true
+      configFile.reload()
+      configFile.waitForJob()
+      root.resettingConfigCache = false
+      root.configWriteFailed = false
+    }
     configFile.setText(text)
+    // View edits must not enter currentConfig until the write succeeds.
+    // Keep frequent writes (favorites, tab selection) asynchronous.
+    if (confirmWrite) {
+      configFile.waitForJob()
+      if (root.configWriteFailed) return false
+    }
     // FileView does not re-emit onLoaded for its own write.
     root.applyConfig(text)
+    return true
   }
 
   function setGroupByArea(enabled) {
@@ -209,6 +243,83 @@ QtObject {
     return root.favorites.indexOf(entityId) !== -1
   }
 
+  // Imported tabs are independent snapshots. A re-import changes just the
+  // tab for this source, never the order, pins or contents of Favorites.
+  function canImportEntity(id, savedView) {
+    // Keep an existing selection while an integration is restarting. New
+    // entities must still be present in the current server's state snapshot.
+    return !!root.states[id] || (!!savedView && savedView.entityIds.indexOf(id) !== -1)
+  }
+
+  // Filter unavailable entities before walking the graph. A section left
+  // empty by missing states can still have an independent shortcut. Keep
+  // explicit skips for ConfigStore to prune along with their shortcuts.
+  function importablePage(page, saved, choices, shortcuts) {
+    const ids = page.entityIds.filter(function(id) { return root.canImportEntity(id, saved) })
+    if (!choices && ids.length === page.entityIds.length) return page
+    const prior = saved && choices ? new Set(saved.entityIds) : null
+    const keep = new Set(ids)
+    const sections = Array.isArray(page.sections) ? page.sections.map(function(section, index) {
+      if (!section || !Array.isArray(section.entityIds)) return section
+      const restored = shortcuts && shortcuts.has(index)
+      const members = section.entityIds.filter(function(id) {
+        if (prior && choices[id] === undefined && !prior.has(id)) return !restored
+        return keep.has(id) || (choices && choices[id] === false)
+      })
+      const part = Object.assign({}, section, {entityIds: members})
+      if (choices && !members.length && part.links) part.sourceIndex = index
+      return part
+    }) : []
+    return Object.assign({}, page, {entityIds: ids, sections: sections})
+  }
+
+  // A missing state may survive only on the same page of this import.
+  function importableSubviews(pages, saved) {
+    if (!Array.isArray(pages) || pages.length > ConfigStore.MAX_DASHBOARD_VIEWS) return []
+    const previous = Object.create(null)
+    if (saved && saved.subviews)
+      saved.subviews.forEach(function(page) { previous[page.path] = page })
+    const result = []
+    for (const page of pages) {
+      if (!page || page.subview !== true || !Array.isArray(page.entityIds)
+          || page.entityIds.length > ConfigStore.MAX_DASHBOARD_ITEMS) continue
+      const prior = saved && saved.urlPath === page.urlPath && previous[page.path]
+      result.push(root.importablePage(page, prior))
+    }
+    return result
+  }
+
+  function importView(view, ids, layout) {
+    if (!root.connected || !view || !Array.isArray(ids)) return false
+    var saved = root.importedViews.find(function(v) {
+      return v.urlPath === view.urlPath && v.path === view.path
+    })
+    if (!ids.every(function(id) { return root.canImportEntity(id, saved) })) return false
+    var patch = ConfigStore.viewPatch(root.storedViews, Object.assign({}, view, {
+      layout: layout, entityIds: ids, subviews: root.importableSubviews(view.subviews, saved)
+    }), root.demoMode, root.currentOrigin())
+    return !!patch && root.saveConfig(patch, true)
+  }
+
+  function setViewLayout(id, layout) {
+    var view = root.importedViews.find(function(v) { return v.id === id })
+    if (!view || view.layout === layout) return false
+    var patch = ConfigStore.viewPatch(root.storedViews,
+      Object.assign({}, view, { layout: layout }), root.demoMode, root.currentOrigin())
+    return !!patch && root.saveConfig(patch, true)
+  }
+
+  function removeView(id, scope) {
+    if (!scope || scope !== root.viewScope) return false
+    var next = root.storedViews.filter(function(view) {
+      return view.id !== id || (!root.demoMode && view.origin !== scope)
+    })
+    if (next.length === root.storedViews.length) return false
+    var patch = root.demoMode ? { demoViews: next } : { views: next }
+    if (root.activeView && root.activeView.id === id) patch.selectedTab = "favorites"
+    return root.saveConfig(patch, true)
+  }
+
   function toggleRoomReading(deviceId) {
     var selected = root.roomReadings.slice()
     var order = root.panelOrder.slice()
@@ -261,9 +372,7 @@ QtObject {
         Qt.callLater(root.pushCredentials)
       }
     }
-    onCleared: function(origin) {
-      if (origin === root.currentOrigin()) root.finishRemoveConnection()
-    }
+    onCleared: function(origin) { root.finishRemoveConnection(origin) }
     onFailed: function(message, origin) {
       if (origin && origin !== root.currentOrigin()) return
       root.phase = "error"
@@ -279,21 +388,35 @@ QtObject {
   function requiresTokenFor(url) {
     var origin = Connection.normalizeOrigin(url)
     if (!origin) return true
-    return root.demoMode || !root.configured || origin !== root.currentOrigin()
+    return root.demoMode || !root.configured || root.removalSaveFailed
+      || origin !== root.currentOrigin()
   }
 
+  // The keyring and config file cannot be changed atomically. After a
+  // successful clear retry only the file write, and only for that connection.
+  property bool removalSaveFailed: false
+  onBaseUrlChanged: root.removalSaveFailed = false
+  onDemoModeChanged: root.removalSaveFailed = false
+  onConnectionSuppressedChanged: if (!root.connectionSuppressed) root.removalSaveFailed = false
+  signal connectionRemoved()
+
   function removeConnection() {
+    if (root.demoMode || !root.configured) return
     if (root.credentialBusy) {
       root.lastError = "Wait for the current keyring operation to finish."
       return
     }
     var origin = root.currentOrigin()
+    if (root.removalSaveFailed) {
+      root.finishRemoveConnection(origin)
+      return
+    }
     root.connectionSuppressed = true
     root.disconnectBridge()
     root.appliedConnection = ""
     root.forgetDevices()
     if (!origin) {
-      root.finishRemoveConnection()
+      root.finishRemoveConnection(origin)
       return
     }
     if (!credentials.clear(origin)) {
@@ -302,13 +425,27 @@ QtObject {
     }
   }
 
-  function finishRemoveConnection() {
-    root.connectionSuppressed = false
-    root.saveConfig({
+  function finishRemoveConnection(origin) {
+    if (!root.connectionSuppressed || root.demoMode || !root.configured
+        || origin !== root.currentOrigin()) return
+    var saved = root.saveConfig({
       baseUrl: "", localUrl: "", trustedNetwork: "", demoMode: false,
       favorites: [], roomReadings: [], pinnedRoomReadings: [], panelOrder: [],
+      views: root.liveViews.filter(function(view) { return view.origin !== origin }),
       displayNameOverrides: {}, iconOverrides: {}, selectedTab: "favorites"
-    })   // demoFavorites untouched: not part of the connection
+    }, true)
+    if (!saved) {
+      root.removalSaveFailed = true
+      root.phase = "error"
+      root.lastErrorKind = "config"
+      root.lastError = "Could not save connection removal. Check write permissions and retry removal."
+      return
+    }
+    root.connectionSuppressed = false
+    root.phase = "idle"
+    root.lastErrorKind = ""
+    root.lastError = ""
+    root.connectionRemoved()
   }
 
   // A mode switch, not a form field: applies the moment it flips.
@@ -333,6 +470,7 @@ QtObject {
   }
 
   function retryConnection() {
+    if (root.tokenClearPending || root.removalSaveFailed) return
     root.connectionSuppressed = false
     root.appliedConnection = ""
     root.lastError = ""
@@ -340,6 +478,7 @@ QtObject {
   }
 
   function applyConnection(url, localUrl, trustedNetwork, token, demo) {
+    if (root.tokenClearPending) return false
     var origin = demo ? "demo" : Connection.normalizeOrigin(url)
     if (!origin) {
       root.phase = "error"
@@ -401,7 +540,7 @@ QtObject {
       return
     }
     root.appliedConfigText = text
-    var parsed = ConfigStore.parse(text, Model.DEMO_DEFAULT_FAVORITES)
+    var parsed = ConfigStore.parse(text, Model.DEMO_DEFAULT_FAVORITES, Connection.normalizeOrigin)
     var config = parsed.config
     if (parsed.error) root.lastError = parsed.error
 
@@ -411,6 +550,8 @@ QtObject {
     root.trustedNetwork = config.trustedNetwork
     root.liveFavorites = config.favorites
     root.demoFavorites = config.demoFavorites
+    root.liveViews = config.views
+    root.demoViews = config.demoViews
     root.liveRoomReadings = config.roomReadings
     root.demoRoomReadings = config.demoRoomReadings
     root.livePinnedRoomReadings = config.pinnedRoomReadings
@@ -855,6 +996,22 @@ QtObject {
     root.send({ op: "refresh" })
   }
 
+  // Only an open Views picker requests Lovelace data. Request IDs outlive
+  // that picker, so reopening it cannot accept an earlier preview.
+  property int dashboardSequence: 0
+  signal dashboardReceived(var response)
+
+  function requestDashboard(urlPath) {
+    if (!root.connected) return 0
+    var command = {
+      op: urlPath === undefined ? "dashboards" : "dashboard",
+      generation: root.connectionGeneration,
+      requestId: ++root.dashboardSequence
+    }
+    if (urlPath !== undefined) command.urlPath = urlPath
+    return root.send(command) ? command.requestId : 0
+  }
+
   // ------------------------------------------------------------ events
 
   function handleEvent(line) {
@@ -874,6 +1031,10 @@ QtObject {
 
     switch (event.ev) {
     case "phase":
+      // A late disconnect acknowledgement must not hide an error from
+      // the keyring or the subsequent config write.
+      if (root.connectionSuppressed && root.phase === "error" && event.phase === "idle"
+          && (root.removalSaveFailed || root.lastErrorKind === "credential")) return
       var transition = Connection.reducePhase({
         generation: root.connectionGeneration,
         phase: root.phase,
@@ -904,6 +1065,11 @@ QtObject {
     case "config":
       root.temperatureUnit = String(event.unit_temperature || "")
       root.rebuildRows()
+      break
+    case "dashboards":
+    case "dashboard":
+      if (event.protocolVersion === 1 && root.connected
+          && event.requestId === root.dashboardSequence) root.dashboardReceived(event)
       break
     case "result":
       root.handleResult(event)
@@ -1186,6 +1352,9 @@ QtObject {
 
   function activityEntities() {
     root.stateRevision
+    if (root.effectiveTab.indexOf("view:") === 0) {
+      return Model.panelActivityEntities(root.entityIdsForActiveTab(), [], root.states)
+    }
     var cards = []
     for (var roomIndex = 0; roomIndex < root.roomReadings.length; roomIndex++) {
       cards.push(root.roomReadingCard(root.roomReadings[roomIndex]))
@@ -1217,6 +1386,7 @@ QtObject {
       var card = root.roomReadingCard(deviceId)
       return {
         entityId: entityId,
+        sectionTitle: "",
         name: card.name,
         subtitle: card.areaName,
         badge: "",
@@ -1236,7 +1406,7 @@ QtObject {
       }
     }
     var entity = root.states[entityId]
-    return RowModel.project(entityId, entity, {
+    var row = RowModel.project(entityId, entity, {
       name: root.displayName(entityId),
       icon: root.iconFor(entityId, entity),
       isOn: root.displayIsOn(entityId),
@@ -1245,6 +1415,13 @@ QtObject {
       entityArea: root.entityArea,
       areaNames: root.areaNames
     }, Model)
+    if (root.navigation.blocked[entityId] || root.navigation.actions[entityId]) {
+      row.control = "none"
+      row.expandable = false
+    }
+    var headings = root.navigation.page && root.navigation.page.headings
+    row.sectionTitle = headings && headings[entityId] || ""
+    return row
   }
 
   // Falls back to a flat list when it cannot do better: losing rows because
@@ -1257,8 +1434,13 @@ QtObject {
       var card = root.roomReadingCard(root.roomReadings[i])
       if (card.areaId) mapping["room_reading:" + root.roomReadings[i]] = card.areaId
     }
-    return EntityStore.computeTabs(
+    var tabs = EntityStore.computeTabs(
       selected, root.groupByArea, root.areaNames, mapping)
+    var imported = []
+    root.importedViews.forEach(function(view) {
+      imported = imported.concat(EntityStore.viewTabs(view))
+    })
+    return [tabs[0]].concat(imported, tabs.slice(1))
   }
 
   // `activeTab` is the saved intent, `effectiveTab` what exists right now.
@@ -1273,15 +1455,41 @@ QtObject {
   }
   property int tabsRevision: 0
 
+  readonly property var currentTab: root.tabs.find(function(tab) {
+    return tab.id === root.effectiveTab
+  }) || root.tabs[0]
+  readonly property var activeView: root.currentTab && root.currentTab.viewId
+    ? root.importedViews.find(function(view) { return view.id === root.currentTab.viewId }) || null
+    : null
+  readonly property var navigation: EntityStore.viewNavigation(
+    root.currentTab, root.activeView, root.subviewTrail)
+
+  function openSubview(path) {
+    if (!root.navigation.links.some(function(link) { return link.path === path })) return false
+    const ancestor = root.subviewTrail.indexOf(path)
+    if (path === root.activeView.path) root.subviewTrail = []
+    else if (ancestor >= 0) root.subviewTrail = root.subviewTrail.slice(0, ancestor + 1)
+    else root.subviewTrail = root.subviewTrail.concat([path])
+    root.rebuildPage()
+    return true
+  }
+
+  function leaveSubview(all) {
+    if (!root.subviewTrail.length) return false
+    root.subviewTrail = all ? [] : root.subviewTrail.slice(0, -1)
+    root.rebuildPage()
+    return true
+  }
+
   function entityIdsForActiveTab() {
-    for (var i = 0; i < root.tabs.length; i++) {
-      if (root.tabs[i].id === root.effectiveTab) return root.tabs[i].entityIds
-    }
-    return root.tabs.length ? root.tabs[0].entityIds : []
+    return root.navigation.page ? root.navigation.page.entityIds : []
   }
 
   function setActiveTab(tabId) {
-    if (root.activeTab === tabId) return
+    if (root.activeTab === tabId) {
+      root.leaveSubview(true)
+      return
+    }
     root.activeTab = tabId
     root.rebuildRows()
     selectedTabSaveDebounce.restart()
@@ -1290,6 +1498,12 @@ QtObject {
   function rebuildRows() {
     root.tabs = root.computeTabs()
     root.tabsRevision++
+    if (root.subviewTrail.length !== root.navigation.titles.length)
+      root.subviewTrail = root.subviewTrail.slice(0, root.navigation.titles.length)
+    root.rebuildPage()
+  }
+
+  function rebuildPage() {
     var entityIds = root.entityIdsForActiveTab()
 
     rows.clear()

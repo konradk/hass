@@ -26,7 +26,76 @@ With the panel open, `j`/`k` or `↑`/`↓` traverse device rows and their
 expanded controls. Inside expanded controls, `←`/`→` move between selectors;
 otherwise they switch area tabs. `enter` activates the selected row or opens
 the selected dropdown. `e` expands its controls, `s` opens settings, `r`
-refreshes, `esc` closes, and `tab` moves to the next bar panel.
+refreshes, `v` opens the view importer, and `tab` moves to the next bar
+panel. Press `o` for the selected device's subview or the page's shortcuts.
+`Esc` goes back one level in a subview and closes the panel at the top level.
+
+## Import a dashboard view
+
+Open **Settings → Views**, choose a dashboard and click a view. Review the
+entities in their Home Assistant order. Click a row to exclude one entity
+or **Skip section** to exclude a whole group. New entities without a state
+are disabled. A previously selected entity stays checked while its state
+is missing, as long as it still appears in the dashboard.
+Choose how to display views with multiple sections.
+
+- **In one tab** shows the view with section headings above its devices.
+- **Separate tabs** puts each section on the tab strip. Use the arrows or
+  scroll the strip when it overflows.
+
+If just one section remains, its devices appear under the view title.
+The plugin remembers your preference if more sections return.
+
+**Include linked subviews** saves the pages reached through navigation
+buttons on this dashboard. Open a shortcut in its original section, then
+use the back arrow or `Esc` to return. A thermostat followed by status tiles
+that all link to the same settings page gets a gear button for that page.
+Selecting a status tile opens its linked page without toggling its helper.
+A navigation tile stays read-only if its destination is missing, ambiguous
+or excluded. Separate shortcuts to the same page remain available. Sections
+that contain only shortcuts can also be excluded in the import preview.
+
+The usual controls remain available on the settings page where supported.
+Temperature adjustment appears when the thermostat reports a setpoint.
+
+Linked pages keep their device order and open with inline sections. To
+choose individual entities for a separate tab, import the subview directly.
+To add links to an older import, select its dashboard, enable **Include
+linked subviews**, and click **Update view**. This follows explicit local
+navigation links only. It never opens external URLs or runs card actions.
+
+Click **Import view**. In the bar panel, the icon next to the gear switches
+between these layouts for the current view. Favorites, area groups and room
+cards are kept separately.
+
+The plugin reads dashboards on demand through the existing connection. The
+section layout and membership are a local snapshot. Entity states remain
+live. To pick up changes, open **Views**, reload the dashboard, check any
+new entities and click **Update view**. If loading fails, try **Reload**
+again. The picker keeps your draft across retries until you close it,
+switch sources or disconnect.
+
+The dashboard and view paths identify the saved tab. A view without a path
+uses its position. For duplicate paths the plugin also tracks the occurrence
+within that path. Use unique, stable paths to keep imports linked across
+reordering. A renamed path creates a new import. Choose **Imported views**
+in the dashboard menu to manage saved views even when the original has
+gone away. Removing a view here only affects Omarchy. Changing the server
+address hides views for the other origin. Removing a connection also
+removes the views saved for it.
+
+Earlier previews used numbers for positions and suffixes such as `room-2`
+for duplicates. These could also be literal paths. To avoid overwriting
+the wrong tab, the plugin keeps ambiguous older imports separate. Reimport
+the intended view before removing its old tab.
+
+The importer reads explicit entity IDs from cards, sections, badges,
+targets, nested stacks and some literal Markdown template references. It
+doesn't run templates or actions, evaluate visibility conditions, or
+reconstruct dashboards generated in the browser. Review the preview for
+custom cards. Duplicate entities appear in their first section. Unnamed
+sections use the first heading or a numbered label. Each server supports
+32 saved views of up to 256 entities each. Demo views have a separate limit.
 
 ## What you can control
 
@@ -57,6 +126,7 @@ omarchy-shell hass favorite light.desk      # add to / remove from the panel
 omarchy-shell hass status
 omarchy-shell hass settings             # connection settings
 omarchy-shell hass devices              # device picker
+omarchy-shell hass views                # view importer
 ```
 
 ## Requirements
@@ -94,6 +164,10 @@ Paste your Home Assistant URL and a long-lived access token (Home Assistant →
 your profile → Security), or flip on **Demo mode** to try the panel against a
 built-in fake house with no instance at all. Then switch to **Devices** and
 star the ones you want in the panel.
+
+To disconnect permanently, leave demo mode and confirm **Remove** for the
+displayed server. If the keyring succeeds but the settings file cannot be
+written, fix its permissions and choose **Retry removal** to finish saving.
 
 The **Room readings** category groups environmental sensors that belong to the
 same physical Home Assistant device. Star one device there to add a compact
@@ -151,6 +225,12 @@ node    tests/test_model.js      # entity formatting and classification
 node    tests/test_row_model.js  # ListModel row projection
 node    tests/test_panel_state.js # pinned and temporary expansion state
 python3 tests/test_qml_style.py  # UI house style (fonts, palette, tokens)
+python3 tests/test_views.py      # isolated demo import if Omarchy is available
+python3 tests/test_subviews.py   # nested navigation and individual thermostat controls
+python3 tests/test_panel_cursor.py # keyboard and mouse regression with QtTest
+python3 tests/test_navigation_cursor.py # focus, scroll and refresh safety in subviews
+python3 tests/test_save_failure.py # failed writes and retries in a temporary home
+python3 tests/test_remove_connection.py # demo isolation and a simulated keyring
 ```
 
 ## Security
