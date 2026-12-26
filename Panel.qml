@@ -134,6 +134,8 @@ Panel {
     cursorIndex = 0
     expandedControlCursorIndex = -1
     expandedEntityId = ""
+    // A selector from the previous tab may have left focus in the ScrollView.
+    if (opened) keyCatcher.forceActiveFocus()
     const flick = listScroller.contentItem
     flick.cancelFlick()
     flick.contentY = flick.originY
@@ -629,19 +631,23 @@ Panel {
             // A new tab or expanded controls can finish sizing after the key press.
             onImplicitHeightChanged: if (root.cursorActive) Qt.callLater(root.revealCursor)
 
-            // Scrolling can move a different device or climate selector under
-            // a stationary mouse. Only real movement or an explicit press
-            // takes the cursor back from the keyboard.
+            // Track the whole window. A longer tab can grow under a pointer
+            // which never entered the previous list. A synthetic hover from
+            // that resize or a scroll must not steal keyboard selection.
             HoverHandler {
+              parent: keyCatcher.Window.window ? keyCatcher.Window.window.contentItem : keyCatcher
+              enabled: root.opened
               property point lastPosition: Qt.point(-1, -1)
               onPointChanged: {
                 const pos = point.scenePosition
                 if (!hovered || (pos.x === lastPosition.x && pos.y === lastPosition.y)) return
                 lastPosition = pos
-                const row = rowsColumn.childAt(point.position.x, point.position.y) as EntityRow
+                if (!listScroller.visible || !listScroller.contains(listScroller.mapFromItem(null, pos))) return
+                const local = rowsColumn.mapFromItem(null, pos)
+                const row = rowsColumn.childAt(local.x, local.y) as EntityRow
                 if (!row) return
                 const control = row.climate
-                  ? row.climate.hoveredSelectorIndex(rowsColumn, point.position) : -1
+                  ? row.climate.hoveredSelectorIndex(rowsColumn, local) : -1
                 if (!row.bodyHovered && control < 0) return
                 row.cursorRequested(control)
               }

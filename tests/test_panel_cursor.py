@@ -48,10 +48,10 @@ ShellRoot {
   function check(condition, message) {
     if (!condition) throw new Error(message)
   }
-  function findControl(item, type) {
-    if (item instanceof type) return item
+  function findControl(item, type, label) {
+    if (item instanceof type && (label === undefined || item.text === label)) return item
     for (const child of item.children) {
-      const control = findControl(child, type)
+      const control = findControl(child, type, label)
       if (control) return control
     }
     return null
@@ -134,8 +134,55 @@ ShellRoot {
           events.keyClick(Qt.Key_Up, Qt.NoModifier, 1)
           events.mouseClick(toggle, 10, 10, Qt.LeftButton, Qt.NoModifier, 1)
           test.check(panel.currentRow() === lamp, "switch didn't select lamp")
-        } else {
+        } else if (test.step === 23) {
           if (hass.states["light.kitchen_pendant"].state !== "on") return
+          panel.close()
+          const ids = ["climate.living_room_thermostat", "fan.living_room_ceiling_fan",
+                       "lock.garage_side_door"]
+          const view = {urlPath: "", path: "test", title: "Test", sections: [
+            {title: "Climate", entityIds: ids.slice(0, 1)},
+            {title: "Devices", entityIds: ids.slice(1)}
+          ]}
+          test.check(hass.importView(view, ids, "tabs"), "import test tabs")
+        } else if (test.step === 24) {
+          panel.open()
+        } else if (test.step === 25) {
+          // Park just outside the short tab, where the second row will appear.
+          const row = panel.currentRow()
+          events.mouseMove(row, 80, row.height + 16, 1, Qt.NoButton, Qt.NoModifier)
+          events.keyClick(Qt.Key_Down, Qt.NoModifier, 1)
+          events.keyClick(Qt.Key_Right, Qt.NoModifier, 1)
+        } else if (test.step === 26) {
+          const rows = panel.currentRow().parent.children
+          test.check(rows[1].bodyHovered, "new tab should put the lock under the pointer")
+          test.check(panel.currentRow() === rows[0], "tab switch moved selection to the lock")
+          events.keyClick(Qt.Key_Return, Qt.NoModifier, 1)
+          test.check(hass.pendingToggles["fan.living_room_ceiling_fan"], "Enter missed the fan")
+          test.check(!hass.pendingToggles["lock.garage_side_door"], "Enter unlocked the door")
+          events.mouseMove(rows[1], 90, 18, 1, Qt.NoButton, Qt.NoModifier)
+          test.check(panel.currentRow() === rows[1], "moving over the lock should select it")
+          const toggle = test.findControl(rows[0], Ui.ToggleSwitch)
+          events.mouseMove(toggle, 10, 10, 1, Qt.NoButton, Qt.NoModifier)
+          test.check(panel.currentRow() === rows[0], "hovering the fan switch left the lock selected")
+          events.keyClick(Qt.Key_Left, Qt.NoModifier, 1)
+        } else if (test.step === 27) {
+          panel.expandCursor()
+        } else if (test.step === 28) {
+          const selector = panel.currentRow().climate.activeSelectors[0]
+          events.mouseMove(selector, 30, selector.height - 8, 1, Qt.NoButton, Qt.NoModifier)
+          events.mouseClick(selector, 30, selector.height - 8, Qt.LeftButton, Qt.NoModifier, 1)
+          test.check(selector.popupOpen, "selector should own keyboard focus")
+          events.keyClick(Qt.Key_Escape, Qt.NoModifier, 1)
+          const devices = test.findControl(panel, Ui.Button, "Devices")
+          events.mouseClick(devices, 10, 10, Qt.LeftButton, Qt.NoModifier, 1)
+        } else {
+          test.check(panel.currentRow().entityId === "fan.living_room_ceiling_fan", "clicked tab")
+          events.keyClick(Qt.Key_Down, Qt.NoModifier, 1)
+          test.check(panel.cursorIndex === 1, "tab switch did not restore arrow navigation")
+          events.keyClick(Qt.Key_Left, Qt.NoModifier, 1)
+          test.check(panel.currentRow().entityId === "climate.living_room_thermostat",
+                     "tab switch did not restore keyboard shortcuts")
+          test.check(hass.states["lock.garage_side_door"].state === "locked", "lock changed")
           console.log("CURSOR_TEST_OK")
           Qt.quit()
         }

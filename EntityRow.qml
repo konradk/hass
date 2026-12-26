@@ -38,7 +38,8 @@ CursorSurface {
 
   signal expandToggled()
   signal cursorRequested(int controlIndex)
-  readonly property bool bodyHovered: rowMouse.containsMouse
+  // The switch's MouseArea covers the row's when the pointer lands on it.
+  readonly property bool bodyHovered: rowMouse.containsMouse || toggle.containsMouse
   readonly property ClimateControls climate: expansion.item as ClimateControls
 
   property bool expanded: false
@@ -221,6 +222,7 @@ CursorSurface {
         }
 
         ToggleSwitch {
+          id: toggle
           anchors.verticalCenter: parent.verticalCenter
           visible: row.control === "toggle" || row.control === "lock"
           checked: row.isOn
