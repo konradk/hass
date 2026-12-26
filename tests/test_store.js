@@ -139,6 +139,10 @@ eq("sections become navigable tabs without losing the source identity",
     [homeView.id + ":1", "Weather", ["sensor.b"], homeView.id]]);
 eq("views with no sections still render", Store.viewTabs({
     ...homeView, layout: "tabs", sections: [] })[0].entityIds, homeView.entityIds);
+const single = Store.viewTabs({ ...homeView, layout: "tabs",
+  sections: [homeView.sections[0]], entityIds: homeView.sections[0].entityIds });
+eq("a single remaining section uses the view title and an inline heading",
+   single.map(t => [t.id, t.title, t.headings]), [[homeView.id, "Home", {"light.a": "Lights"}]]);
 
 console.log();
 if (failures) {

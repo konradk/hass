@@ -50,7 +50,8 @@ ShellRoot {
           const id = hass.activeView.id
           test.check(!hass.setViewLayout(id, "tabs") && hass.activeView.layout === "sections",
                      "failed layout change was applied")
-          test.check(!hass.removeView(id) && hass.activeView && hass.activeView.id === id,
+          test.check(!hass.removeView(id, hass.viewScope) && hass.configWriteFailed
+                     && hass.activeView && hass.activeView.id === id,
                      "failed removal was applied")
         } else {
           hass.setGroupByArea(true)

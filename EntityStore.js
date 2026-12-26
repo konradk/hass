@@ -209,7 +209,9 @@ function computeTabs(favorites, groupByArea, areaNames, entityArea) {
 // position or duplicating a control in the ListModel.
 function viewTabs(view) {
   var groups = view.sections
-  if (groups.length && view.layout === "tabs") {
+  // Keep the split preference for a later refresh, but a single section
+  // always uses the view title since there is no layout switch in that case.
+  if (groups.length > 1 && view.layout === "tabs") {
     return groups.map(function(section, i) {
       return {
         id: view.id + (i ? ":" + i : ""), viewId: view.id,

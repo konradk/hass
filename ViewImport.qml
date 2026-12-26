@@ -27,7 +27,9 @@ Item {
   property var reloadTarget: null
   property bool autoPick: false
   property bool managing: false
-  property bool confirming: false
+  property var removal: null
+  readonly property bool confirming: !!removal && removal.scope === service.viewScope
+    && !!view && removal.id === view.id
   property string notice: ""
   readonly property var existing: view ? saved.find(function(v) { return v.id === picker.view.id }) : null
   readonly property var ids: view ? view.entityIds : []
@@ -42,7 +44,7 @@ Item {
 
   function choose(candidate) {
     notice = ""
-    confirming = false
+    removal = null
     view = candidate || null
     layoutMode = existing ? existing.layout : "sections"
     var skip = Object.create(null)
@@ -86,20 +88,27 @@ Item {
     else timeout.restart()
   }
 
-  function reload(newSession) {
-    // Keep an in-progress selection only for a user-requested refresh.
-    // Paths and IDs survive reordered dashboards and views.
-    const dashboard = dashboards[dashboardIndex]
-    reloadTarget = !newSession && (dashboard || managing) ? {
-      urlPath: dashboard ? dashboard.urlPath : null, id: view ? view.id : "",
-      layout: layoutMode, ids: ids, excluded: excluded
-    } : null
+  function resetSource() {
     pending = 0
     timeout.stop()
     dashboards = []
     dashboardIndex = -1
     managing = false
     showViews([])
+  }
+
+  function reload(newSession) {
+    // Neither request in a refresh has a visible view until it succeeds.
+    // Keep the original draft across retries, even if the dashboard list failed.
+    if (newSession) reloadTarget = null
+    else if (view || !reloadTarget) {
+      const dashboard = dashboards[dashboardIndex]
+      reloadTarget = dashboard || managing ? {
+        urlPath: dashboard ? dashboard.urlPath : null, id: view ? view.id : "",
+        layout: layoutMode, ids: ids, excluded: excluded
+      } : null
+    }
+    resetSource()
     if (service.connected) request()
     else notice = "views.offline"
   }
@@ -159,12 +168,12 @@ Item {
     })
     excluded = next
     notice = ""
-    confirming = false
+    removal = null
   }
 
   function save() {
     if (!canSave) return
-    confirming = false
+    removal = null
     const success = managing ? service.setViewLayout(view.id, layoutMode)
                              : service.importView(view, selected, layoutMode)
     if (!success) {
@@ -177,9 +186,13 @@ Item {
 
   function remove() {
     if (!existing) return
-    if (!confirming) { confirming = true; return }
-    confirming = false
-    if (!service.removeView(view.id)) {
+    if (!confirming) {
+      removal = { id: view.id, scope: service.viewScope }
+      return
+    }
+    const target = removal
+    removal = null
+    if (!service.removeView(target.id, target.scope)) {
       notice = "views.failed"
       return
     }
@@ -192,6 +205,13 @@ Item {
   Component.onCompleted: reload()
   Connections {
     target: picker.service
+    function onViewScopeChanged() {
+      // Offline server changes do not emit connectedChanged. Drop old
+      // previews and confirmations before accepting work for the new server.
+      picker.reloadTarget = null
+      picker.resetSource()
+      if (!picker.service.connected) picker.notice = "views.offline"
+    }
     function onConnectedChanged() { picker.reload(true) }
     function onDashboardReceived(response) { picker.receive(response) }
   }
@@ -273,7 +293,7 @@ Item {
       onChanged: function(value) {
         picker.layoutMode = value
         picker.notice = ""
-        picker.confirming = false
+        picker.removal = null
       }
     }
   }

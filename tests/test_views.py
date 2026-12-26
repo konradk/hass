@@ -37,6 +37,49 @@ ShellRoot {
     height: 500
   }
 
+  function checkRetry() {
+    picker.choose(picker.views[1])
+    const draft = picker.view
+    picker.layoutMode = "tabs"
+    picker.setChecked([picker.ids[1]], false)
+    picker.reload()
+    picker.receive({ev: "dashboards", requestId: picker.pending, error: "timeout"})
+    const dashboards = [{urlPath: "", title: "Overview"}]
+    picker.reload()
+    picker.receive({ev: "dashboards", requestId: picker.pending, dashboards: dashboards})
+    picker.receive({ev: "dashboard", requestId: picker.pending, error: "timeout"})
+    picker.reload()
+    picker.receive({ev: "dashboards", requestId: picker.pending, dashboards: dashboards})
+    picker.receive({ev: "dashboard", requestId: picker.pending, urlPath: "",
+                    views: [{path: "other", title: "Other", entityIds: []}, draft]})
+    test.check(picker.view.id === draft.id && picker.layoutMode === "tabs"
+               && picker.excluded[draft.entityIds[1]], "retry keeps the view, layout and exclusions")
+  }
+
+  function checkOfflineSwitch() {
+    // Keep the bridge paused throughout. Both servers have the same view path.
+    hass.cancelConnection()
+    const a = {urlPath: "", path: "home", title: "A", entityIds: ["light.a"],
+               origin: "https://a.invalid:443"}
+    const b = {urlPath: "", path: "home", title: "B", entityIds: ["light.b"],
+               origin: "https://b.invalid:443"}
+    hass.saveConfig({demoMode: false, baseUrl: a.origin, views: [a, b]}, true)
+    picker.selectDashboard(-1, false)
+    const id = picker.view.id
+    picker.remove()
+    test.check(picker.confirming && picker.view.title === "A", "confirming A")
+    hass.saveConfig({baseUrl: b.origin}, true)
+    test.check(!picker.confirming && !picker.view && !picker.views.length,
+               "switching servers while offline clears the confirmation")
+    test.check(!hass.removeView(id, a.origin) && hass.liveViews.length === 2,
+               "a stale confirmation cannot remove the second server's view")
+    picker.selectDashboard(-1, false)
+    test.check(picker.view.title === "B", "only the new server's view is offered")
+    picker.remove()
+    hass.saveConfig({demoMode: true}, true)
+    test.check(!picker.confirming && !picker.view, "demo has its own removal scope")
+  }
+
   Timer {
     running: true
     repeat: true
@@ -46,6 +89,7 @@ ShellRoot {
       try {
         if (test.step === 0) {
           test.check(picker.views.length === 2, "initial load")
+          test.checkRetry()
           const before = JSON.stringify(hass.favorites)
           picker.choose(picker.views[1])
           test.check(picker.view.sections.length === 2, "demo sections")
@@ -126,6 +170,7 @@ ShellRoot {
           picker.remove()
           test.check(!hass.importedViews.length && hass.effectiveTab === "favorites",
                      "removal falls back to favorites")
+          test.checkOfflineSwitch()
           console.log("VIEW_TEST_OK")
           Qt.quit()
         }

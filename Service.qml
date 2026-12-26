@@ -63,9 +63,10 @@ QtObject {
   // views nor expose its controls against a different instance.
   property var liveViews: []
   property var demoViews: []
+  readonly property string viewScope: root.demoMode ? "demo" : root.currentOrigin()
   readonly property var storedViews: root.demoMode ? root.demoViews : root.liveViews
   readonly property var importedViews: root.demoMode ? root.demoViews
-    : root.liveViews.filter(function(view) { return view.origin === root.currentOrigin() })
+    : root.liveViews.filter(function(view) { return view.origin === root.viewScope })
   property var liveRoomReadings: []
   property var demoRoomReadings: []
   readonly property var roomReadings: root.demoMode
@@ -268,9 +269,10 @@ QtObject {
     return !!patch && root.saveConfig(patch, true)
   }
 
-  function removeView(id) {
+  function removeView(id, scope) {
+    if (!scope || scope !== root.viewScope) return false
     var next = root.storedViews.filter(function(view) {
-      return view.id !== id || (!root.demoMode && view.origin !== root.currentOrigin())
+      return view.id !== id || (!root.demoMode && view.origin !== scope)
     })
     if (next.length === root.storedViews.length) return false
     var patch = root.demoMode ? { demoViews: next } : { views: next }
