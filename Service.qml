@@ -332,9 +332,7 @@ QtObject {
         Qt.callLater(root.pushCredentials)
       }
     }
-    onCleared: function(origin) {
-      if (origin === root.currentOrigin()) root.finishRemoveConnection()
-    }
+    onCleared: function(origin) { root.finishRemoveConnection(origin) }
     onFailed: function(message, origin) {
       if (origin && origin !== root.currentOrigin()) return
       root.phase = "error"
@@ -350,21 +348,35 @@ QtObject {
   function requiresTokenFor(url) {
     var origin = Connection.normalizeOrigin(url)
     if (!origin) return true
-    return root.demoMode || !root.configured || origin !== root.currentOrigin()
+    return root.demoMode || !root.configured || root.removalSaveFailed
+      || origin !== root.currentOrigin()
   }
 
+  // The keyring and config file cannot be changed atomically. After a
+  // successful clear retry only the file write, and only for that connection.
+  property bool removalSaveFailed: false
+  onBaseUrlChanged: root.removalSaveFailed = false
+  onDemoModeChanged: root.removalSaveFailed = false
+  onConnectionSuppressedChanged: if (!root.connectionSuppressed) root.removalSaveFailed = false
+  signal connectionRemoved()
+
   function removeConnection() {
+    if (root.demoMode || !root.configured) return
     if (root.credentialBusy) {
       root.lastError = "Wait for the current keyring operation to finish."
       return
     }
     var origin = root.currentOrigin()
+    if (root.removalSaveFailed) {
+      root.finishRemoveConnection(origin)
+      return
+    }
     root.connectionSuppressed = true
     root.disconnectBridge()
     root.appliedConnection = ""
     root.forgetDevices()
     if (!origin) {
-      root.finishRemoveConnection()
+      root.finishRemoveConnection(origin)
       return
     }
     if (!credentials.clear(origin)) {
@@ -373,14 +385,27 @@ QtObject {
     }
   }
 
-  function finishRemoveConnection() {
-    root.connectionSuppressed = false
-    root.saveConfig({
+  function finishRemoveConnection(origin) {
+    if (!root.connectionSuppressed || root.demoMode || !root.configured
+        || origin !== root.currentOrigin()) return
+    var saved = root.saveConfig({
       baseUrl: "", localUrl: "", trustedNetwork: "", demoMode: false,
       favorites: [], roomReadings: [], pinnedRoomReadings: [], panelOrder: [],
-      views: root.liveViews.filter(function(view) { return view.origin !== root.currentOrigin() }),
+      views: root.liveViews.filter(function(view) { return view.origin !== origin }),
       displayNameOverrides: {}, iconOverrides: {}, selectedTab: "favorites"
-    })   // demoFavorites untouched: not part of the connection
+    }, true)
+    if (!saved) {
+      root.removalSaveFailed = true
+      root.phase = "error"
+      root.lastErrorKind = "config"
+      root.lastError = "Could not save connection removal. Check write permissions and retry removal."
+      return
+    }
+    root.connectionSuppressed = false
+    root.phase = "idle"
+    root.lastErrorKind = ""
+    root.lastError = ""
+    root.connectionRemoved()
   }
 
   // A mode switch, not a form field: applies the moment it flips.
@@ -405,6 +430,7 @@ QtObject {
   }
 
   function retryConnection() {
+    if (root.tokenClearPending || root.removalSaveFailed) return
     root.connectionSuppressed = false
     root.appliedConnection = ""
     root.lastError = ""
@@ -412,6 +438,7 @@ QtObject {
   }
 
   function applyConnection(url, localUrl, trustedNetwork, token, demo) {
+    if (root.tokenClearPending) return false
     var origin = demo ? "demo" : Connection.normalizeOrigin(url)
     if (!origin) {
       root.phase = "error"
@@ -964,6 +991,10 @@ QtObject {
 
     switch (event.ev) {
     case "phase":
+      // A late disconnect acknowledgement must not hide an error from
+      // the keyring or the subsequent config write.
+      if (root.connectionSuppressed && root.phase === "error" && event.phase === "idle"
+          && (root.removalSaveFailed || root.lastErrorKind === "credential")) return
       var transition = Connection.reducePhase({
         generation: root.connectionGeneration,
         phase: root.phase,

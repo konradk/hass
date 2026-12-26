@@ -578,7 +578,8 @@ Panel {
             }
 
             Button {
-              visible: root.phase === "idle"
+              visible: root.serviceReady && root.phase === "idle"
+                && !root.hass.tokenClearPending && !root.hass.removalSaveFailed
               bordered: true
               text: "Retry"
               foreground: root.fg

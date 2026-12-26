@@ -147,6 +147,11 @@ Item {
     }
   }
 
+  Connections {
+    target: root.service
+    function onConnectionRemoved() { root.resetDrafts() }
+  }
+
   PanelWindow {
     id: window
     visible: root.opened
@@ -309,6 +314,17 @@ Item {
         && (root.service.phase === "connecting" || root.service.phase === "error")
       readonly property bool paused: connectionPane.live && connectionPane.stalled
       readonly property bool keyringBusy: root.service && root.service.credentialBusy
+      readonly property string removalTarget: live && root.opened && !keyringBusy
+        ? root.service.baseUrl : ""
+      readonly property string removalLabel: Connection.normalizeOrigin(removalTarget)
+        || strings.t("settings.invalidAddress")
+      readonly property bool retryRemoval: live && root.service.removalSaveFailed
+      property bool confirmingRemoval: false
+      onRemovalTargetChanged: confirmingRemoval = false
+      Connections {
+        target: root
+        function onUrlDraftChanged() { connectionPane.confirmingRemoval = false }
+      }
       readonly property bool needsToken: root.service
         ? root.service.requiresTokenFor(root.urlDraft.trim()) : true
       readonly property bool validUrl: Connection.normalizeOrigin(root.urlDraft) !== ""
@@ -482,7 +498,7 @@ Item {
 
             Text {
               textFormat: Text.PlainText
-              text: root.service && root.service.configured && !root.service.demoMode
+              text: !connectionPane.needsToken
                 ? "Access token · leave blank to keep the stored one"
                 : "Long-lived access token"
               color: Commons.Color.muted
@@ -502,6 +518,7 @@ Item {
               textFormat: Text.PlainText
               width: connectionColumn.width
               visible: connectionPane.needsToken && root.urlDraft.trim().length > 0
+                && !connectionPane.retryRemoval
               text: "Changing the server origin requires entering its token again."
               color: Commons.Color.muted
               font.family: root.family
@@ -510,10 +527,23 @@ Item {
             }
           }
 
+          Text {
+            textFormat: Text.PlainText
+            width: connectionColumn.width
+            visible: connectionPane.confirmingRemoval || connectionPane.retryRemoval
+            text: strings.t(connectionPane.retryRemoval
+              ? "settings.removalFailed" : "settings.removalWarning").arg(connectionPane.removalLabel)
+            color: Commons.Color.urgent
+            font.family: root.family
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.Wrap
+          }
+
           Row {
             spacing: Style.spacing.xl
 
             Button {
+              visible: !connectionPane.confirmingRemoval
               bordered: true   // Ui/Button is flat otherwise, reading as a label
               text: "Connect"
               opacity: connectionPane.canConnect ? 1.0 : 0.45
@@ -523,16 +553,20 @@ Item {
             }
 
             Button {
-              visible: connectionPane.trying
+              visible: connectionPane.trying || connectionPane.confirmingRemoval
               bordered: true
-              text: "Cancel"
+              text: strings.t("settings.cancel")
               foreground: root.foreground
               fontFamily: root.family
-              onClicked: root.service.cancelConnection()
+              onClicked: {
+                if (connectionPane.confirmingRemoval) connectionPane.confirmingRemoval = false
+                else root.service.cancelConnection()
+              }
             }
 
             Button {
-              visible: connectionPane.paused
+              visible: connectionPane.paused && !connectionPane.confirmingRemoval
+                && !connectionPane.retryRemoval && !connectionPane.keyringBusy
               bordered: true
               text: "Retry"
               foreground: root.foreground
@@ -541,17 +575,21 @@ Item {
             }
 
             Button {
+              visible: !!connectionPane.removalTarget
               bordered: true
-              text: "Remove"
-              opacity: (root.service && root.service.configured
-                        && !connectionPane.keyringBusy) ? 1.0 : 0.45
-              foreground: root.foreground
+              text: strings.t(connectionPane.retryRemoval ? "settings.retryRemoval"
+                : connectionPane.confirmingRemoval ? "settings.confirmRemoval" : "settings.remove")
+              foreground: connectionPane.confirmingRemoval ? Commons.Color.urgent : root.foreground
               fontFamily: root.family
               onClicked: {
-                if (!root.service || !root.service.configured
-                    || connectionPane.keyringBusy) return
+                if (!connectionPane.removalTarget) return
+                if (!connectionPane.confirmingRemoval && !connectionPane.retryRemoval) {
+                  connectionPane.confirmingRemoval = true
+                  return
+                }
+                connectionPane.confirmingRemoval = false
+                root.tokenDraft = ""
                 root.service.removeConnection()
-                root.resetDrafts()
               }
             }
           }
