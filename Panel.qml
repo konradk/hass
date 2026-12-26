@@ -385,8 +385,8 @@ Panel {
                 foreground: root.dim
                 fontFamily: root.family
                 onClicked: {
-                  root.hass.setViewLayout(view.id, asTabs ? "sections" : "tabs")
-                  root.resetTabCursor()
+                  if (root.hass.setViewLayout(view.id, asTabs ? "sections" : "tabs"))
+                    root.resetTabCursor()
                 }
               }
 
@@ -628,18 +628,30 @@ Panel {
             // A new tab or expanded controls can finish sizing after the key press.
             onImplicitHeightChanged: if (root.cursorActive) Qt.callLater(root.revealCursor)
 
+            // Scrolling can move a different device or climate selector under
+            // a stationary mouse. Only real pointer movement takes the cursor
+            // back from the keyboard, even within the same hovered row.
+            HoverHandler {
+              property point lastPosition: Qt.point(-1, -1)
+              onPointChanged: {
+                const pos = point.scenePosition
+                if (!hovered || (pos.x === lastPosition.x && pos.y === lastPosition.y)) return
+                lastPosition = pos
+                const row = rowsColumn.childAt(point.position.x, point.position.y) as EntityRow
+                if (!row) return
+                const control = row.climate
+                  ? row.climate.hoveredSelectorIndex(rowsColumn, point.position) : -1
+                if (!row.bodyHovered && control < 0) return
+                root.cursorActive = true
+                root.cursorIndex = row.index
+                root.expandedControlCursorIndex = control
+              }
+            }
+
             Repeater {
               id: entityRepeater
               model: root.serviceReady ? root.hass.rows : null
               delegate: EntityRow {
-                // EntityRow declares required properties, which puts the
-                // delegate in required-properties mode: Qt then stops
-                // injecting `index` as a context property and it has to be
-                // asked for by name. Without this the cursor silently never
-                // matches a row — keyboard navigation and hover highlighting
-                // both die, with nothing but a log warning to show for it.
-                required property int index
-
                 width: rowsColumn.width
                 hass: root.hass
                 bar: root.bar
@@ -654,20 +666,9 @@ Panel {
                   || root.expandedEntityId === entityId
                 expandedControlCursorIndex: root.cursorIndex === index
                   ? root.expandedControlCursorIndex : -1
-                onCursorRequested: {
-                  root.cursorActive = true
-                  root.cursorIndex = index
-                  root.expandedControlCursorIndex = -1
-                }
                 onExpandToggled: {
                   root.toggleRowExpansion(rowKind, entityId, roomDeviceId,
                                           expanded, roomPinned)
-                }
-                onExpandedControlCursorRequested: function(controlIndex) {
-                  if (controlIndex < 0) return
-                  root.cursorActive = true
-                  root.cursorIndex = index
-                  root.expandedControlCursorIndex = controlIndex
                 }
               }
             }

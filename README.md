@@ -33,7 +33,9 @@ next bar panel.
 
 Open **Settings → Views**, choose a dashboard and click a view. Review the
 entities in their Home Assistant order. Click a row to exclude one entity
-or **Skip section** to exclude a whole group. Missing IDs are disabled.
+or **Skip section** to exclude a whole group. New entities without a state
+are disabled. A previously selected entity stays checked while its state
+is missing, as long as it still appears in the dashboard.
 Choose how to display views with multiple sections.
 
 - **In one tab** shows the view with section headings above its devices.
@@ -60,8 +62,8 @@ targets, nested stacks and some literal Markdown template references. It
 doesn't run templates or actions, evaluate visibility conditions, or
 reconstruct dashboards generated in the browser. Review the preview for
 custom cards. Duplicate entities appear in their first section. Unnamed
-sections use the first heading or a numbered label. A panel supports 32
-saved views of up to 256 entities each.
+sections use the first heading or a numbered label. Each server supports
+32 saved views of up to 256 entities each. Demo views have a separate limit.
 
 ## What you can control
 
@@ -188,6 +190,8 @@ node    tests/test_row_model.js  # ListModel row projection
 node    tests/test_panel_state.js # pinned and temporary expansion state
 python3 tests/test_qml_style.py  # UI house style (fonts, palette, tokens)
 python3 tests/test_views.py      # isolated demo import if Omarchy is available
+python3 tests/test_panel_cursor.py # keyboard and mouse regression with QtTest
+python3 tests/test_save_failure.py # failed writes and retries in a temporary home
 ```
 
 ## Security

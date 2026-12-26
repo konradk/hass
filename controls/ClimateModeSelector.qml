@@ -12,7 +12,7 @@ Dropdown {
   required property var modeLabel
 
   signal modeSelected(string mode)
-  signal selectorHovered()
+  property bool triggerHovered: false
 
   value: authoritativeValue
   options: modes.map(function(mode) {
@@ -25,7 +25,5 @@ Dropdown {
     })
     if (mode !== selector.authoritativeValue) selector.modeSelected(mode)
   }
-  onHovered: function(hovered) {
-    if (hovered) selector.selectorHovered()
-  }
+  onHovered: function(hovered) { triggerHovered = hovered }
 }

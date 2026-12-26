@@ -11,6 +11,8 @@ import "Model.js" as Model
 CursorSurface {
   id: row
 
+  // Required-property delegates need to request the Repeater index by name.
+  required property int index
   required property string entityId
   required property string sectionTitle
   required property string name
@@ -35,19 +37,16 @@ CursorSurface {
   property bool reserveExpandSlot: false
 
   signal expandToggled()
-  signal cursorRequested()
-  signal expandedControlCursorRequested(int index)
+  readonly property bool bodyHovered: rowMouse.containsMouse
+  readonly property ClimateControls climate: expansion.item as ClimateControls
 
   property bool expanded: false
   property int expandedControlCursorIndex: -1
-  readonly property int expandedControlCount: row.domain === "climate"
-    && expansion.item !== null ? expansion.item.selectorCount : 0
-  readonly property bool expandedControlPopupOpen: row.domain === "climate"
-    && expansion.item !== null && expansion.item.popupOpen
+  readonly property int expandedControlCount: climate ? climate.selectorCount : 0
+  readonly property bool expandedControlPopupOpen: !!climate && climate.popupOpen
 
   function activateExpandedControl(index) {
-    if (row.domain !== "climate" || expansion.item === null) return false
-    return expansion.item.activateSelector(index)
+    return !!climate && climate.activateSelector(index)
   }
 
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
@@ -112,7 +111,6 @@ CursorSurface {
     anchors.topMargin: heading.visible ? heading.height + layout.spacing : 0
     hoverEnabled: true
     cursorShape: row.actionable ? Qt.PointingHandCursor : Qt.ArrowCursor
-    onContainsMouseChanged: if (containsMouse) row.cursorRequested()
     onClicked: row.bodyClicked()
   }
 
@@ -320,9 +318,6 @@ CursorSurface {
     ClimateControls {
       hass: row.hass; entityId: row.entityId; entity: row.entity; bar: row.bar
       selectorCursorIndex: row.expandedControlCursorIndex
-      onSelectorCursorRequested: function(index) {
-        row.expandedControlCursorRequested(index)
-      }
     }
   }
 
