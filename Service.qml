@@ -65,7 +65,7 @@ QtObject {
   property var demoViews: []
   readonly property string viewScope: root.demoMode ? "demo" : root.currentOrigin()
   readonly property var storedViews: root.demoMode ? root.demoViews : root.liveViews
-  readonly property var importedViews: root.demoMode ? root.demoViews
+  readonly property var importedViews: root.demoMode ? root.demoViews : !root.viewScope ? []
     : root.liveViews.filter(function(view) { return view.origin === root.viewScope })
   property var liveRoomReadings: []
   property var demoRoomReadings: []

@@ -198,6 +198,13 @@ eq("unscoped legacy views share the current server's quota",
    Config.parse(Config.serialize({ baseUrl: originA, views: [view, ...excess] }),
                 [], url => url).config.views.filter(v => v.origin === originA).map(v => v.path),
    [view.path, ...fullHouse.slice(0, -1).map(v => v.path)]);
+const invalidServer = Config.parse(Config.serialize({
+  baseUrl: "invalid URL", views: [view, firstHouse.views[0]]
+}), [], () => "").config;
+const replacement = Config.merge(invalidServer, { baseUrl: originB });
+eq("an unidentified legacy server cannot donate its views to the next connection",
+   Config.parse(Config.serialize(replacement), [], url => url).config.views.map(v => v.origin),
+   ["", originA]);
 eq("demo storage always has a single quota",
    Config.parse(Config.serialize({ demoViews: excess }), []).config.demoViews.length,
    Config.MAX_VIEWS);

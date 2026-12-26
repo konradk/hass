@@ -121,8 +121,10 @@ function savedViews(value, demo, legacyOrigin) {
     // Older imports had no origin. Assign it before deduplication and
     // counting so they share the current server's slots.
     var origin = demo ? undefined : entry.origin
-    if (!demo && origin === undefined && legacyOrigin) origin = legacyOrigin
-    if (origin !== undefined && (typeof origin !== "string"
+    // Keep an invalid legacy origin explicitly empty. Omitting it would
+    // attach this import to the next valid URL on the next save.
+    if (!demo && origin === undefined) origin = legacyOrigin
+    if (origin !== undefined && origin !== "" && (typeof origin !== "string"
         || !/^https?:\/\/[a-z0-9._:\[\]-]{1,512}$/.test(origin))) continue
     var scope = origin || ""
     if (counts[scope] >= MAX_VIEWS) continue
@@ -130,7 +132,7 @@ function savedViews(value, demo, legacyOrigin) {
     if (!view || !view.entityIds.length || view.entityIds.length > MAX_VIEW_ITEMS) continue
     var key = scope + "|" + view.id
     if (seen[key]) continue
-    if (origin) view.origin = origin
+    if (origin !== undefined) view.origin = origin
     out.push(view)
     seen[key] = true
     counts[scope] = (counts[scope] || 0) + 1

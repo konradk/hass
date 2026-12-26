@@ -67,6 +67,23 @@ DEMO = """
         }
 """
 
+INVALID_SERVER = """
+        if (test.step === 0) {
+          if (!hass.connected) return
+          hass.cancelConnection()
+          const legacy = {urlPath: "", path: "0", title: "Unknown", entityIds: ["light.old"]}
+          test.check(hass.saveConfig({baseUrl: "invalid URL", demoMode: false,
+                                     views: [legacy, test.config.views[0]]}, true), "seed old config")
+          test.check(!hass.importedViews.length, "an unknown origin must remain isolated")
+          hass.removeConnection()
+        } else {
+          test.check(!hass.configured && hass.liveViews.length === 1
+                     && hass.liveViews[0].title === "A", "remove only the invalid connection")
+          console.log("REMOVE_TEST_OK")
+          Qt.quit()
+        }
+"""
+
 KEYRING_FAILURE = """
         if (test.step === 0) {
           if (!hass.connected) return
@@ -148,6 +165,9 @@ printf '%s\\n' "$5" >> "${0%/*}/cleared"
                 return
             assert demo["demoMode"] and len(demo["views"]) == 2 and not cleared.exists()
             print("Demo mode protects the live credential and views")
+            invalid = run_demo(QML.replace("TEST_STEPS", INVALID_SERVER), "REMOVE_TEST", ui=False)
+            assert not invalid["baseUrl"] and len(invalid["views"]) == 1 and not cleared.exists()
+            print("An invalid server cannot pass its legacy views to the next connection")
             saved = run_demo(QML.replace("TEST_STEPS", RETRY), "REMOVE_TEST",
                              ui=False, read_only=True)
             if saved is not None:
