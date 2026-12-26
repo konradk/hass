@@ -42,6 +42,9 @@ Choose how to display views with multiple sections.
 - **Separate tabs** puts each section on the tab strip. Use the arrows or
   scroll the strip when it overflows.
 
+If just one section remains, its devices appear under the view title.
+The plugin remembers your preference if more sections return.
+
 Click **Import view**. In the bar panel, the icon next to the gear switches
 between these layouts for the current view. Favorites, area groups and room
 cards are kept separately.
@@ -49,13 +52,23 @@ cards are kept separately.
 The plugin reads dashboards on demand through the existing connection. The
 section layout and membership are a local snapshot. Entity states remain
 live. To pick up changes, open **Views**, reload the dashboard, check any
-new entities and click **Update view**. The dashboard and view paths identify
-the saved tab. A view without a path uses its position. A renamed path
-creates a new import. **Imported views** in the dashboard menu lets you
-manage saved views even when the original has gone away. Removing a view
-here only affects Omarchy. Saved views are scoped to the server origin.
-Changing the server address hides views for the other origin. Removing a
-connection also removes the views saved for it.
+new entities and click **Update view**. If loading fails, try **Reload**
+again. The picker keeps your draft across retries until you close it,
+switch sources or disconnect.
+
+The dashboard and view paths identify the saved tab. A view without a path
+uses its position. For duplicate paths the plugin also tracks the occurrence
+within that path. Use unique, stable paths to keep imports linked across
+reordering. A renamed path creates a new import. Choose **Imported views**
+in the dashboard menu to manage saved views even when the original has
+gone away. Removing a view here only affects Omarchy. Changing the server
+address hides views for the other origin. Removing a connection also
+removes the views saved for it.
+
+Earlier previews used numbers for positions and suffixes such as `room-2`
+for duplicates. These could also be literal paths. To avoid overwriting
+the wrong tab, the plugin keeps ambiguous older imports separate. Reimport
+the intended view before removing its old tab.
 
 The importer reads explicit entity IDs from cards, sections, badges,
 targets, nested stacks and some literal Markdown template references. It
@@ -133,6 +146,10 @@ your profile → Security), or flip on **Demo mode** to try the panel against a
 built-in fake house with no instance at all. Then switch to **Devices** and
 star the ones you want in the panel.
 
+To disconnect permanently, leave demo mode and confirm **Remove** for the
+displayed server. If the keyring succeeds but the settings file cannot be
+written, fix its permissions and choose **Retry removal** to finish saving.
+
 The **Room readings** category groups environmental sensors that belong to the
 same physical Home Assistant device. Star one device there to add a compact
 card for temperature, humidity, particulate matter, VOC, carbon dioxide and
@@ -192,6 +209,7 @@ python3 tests/test_qml_style.py  # UI house style (fonts, palette, tokens)
 python3 tests/test_views.py      # isolated demo import if Omarchy is available
 python3 tests/test_panel_cursor.py # keyboard and mouse regression with QtTest
 python3 tests/test_save_failure.py # failed writes and retries in a temporary home
+python3 tests/test_remove_connection.py # demo isolation and a simulated keyring
 ```
 
 ## Security
