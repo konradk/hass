@@ -49,5 +49,8 @@
   "views.full": "You can save up to %1 views. Remove one to import another.",
   "views.failed": "Could not save this view. Check write permissions and try again.",
   "views.subview": "Subview",
+  "views.includeSubviews": "Include linked subviews (%1)",
+  "views.openSubviews": "Subviews (%1)",
+  "views.back": "Back to %1",
   "views.count": { "one": "%1 entity", "other": "%1 entities" }
 }

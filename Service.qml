@@ -89,6 +89,9 @@ QtObject {
   // Favorites, imported views, then optional area tabs for favorites.
   property var tabs: [{ id: "favorites", title: "Favorites", entityIds: [] }]
   property string activeTab: "favorites"
+  property var subviewTrail: []
+  onActiveTabChanged: root.subviewTrail = []
+  onViewScopeChanged: root.subviewTrail = []
 
   property Timer selectedTabSaveDebounce: Timer {
     interval: 300
@@ -248,16 +251,53 @@ QtObject {
     return !!root.states[id] || (!!savedView && savedView.entityIds.indexOf(id) !== -1)
   }
 
+  // Filter unavailable entities before walking the graph. A section left
+  // empty by missing states can still have an independent shortcut. Keep
+  // explicit skips for ConfigStore to prune along with their shortcuts.
+  function importablePage(page, saved, choices, shortcuts) {
+    const ids = page.entityIds.filter(function(id) { return root.canImportEntity(id, saved) })
+    if (!choices && ids.length === page.entityIds.length) return page
+    const prior = saved && choices ? new Set(saved.entityIds) : null
+    const keep = new Set(ids)
+    const sections = Array.isArray(page.sections) ? page.sections.map(function(section, index) {
+      if (!section || !Array.isArray(section.entityIds)) return section
+      const restored = shortcuts && shortcuts.has(index)
+      const members = section.entityIds.filter(function(id) {
+        if (prior && choices[id] === undefined && !prior.has(id)) return !restored
+        return keep.has(id) || (choices && choices[id] === false)
+      })
+      const part = Object.assign({}, section, {entityIds: members})
+      if (choices && !members.length && part.links) part.sourceIndex = index
+      return part
+    }) : []
+    return Object.assign({}, page, {entityIds: ids, sections: sections})
+  }
+
+  // A missing state may survive only on the same page of this import.
+  function importableSubviews(pages, saved) {
+    if (!Array.isArray(pages) || pages.length > ConfigStore.MAX_DASHBOARD_VIEWS) return []
+    const previous = Object.create(null)
+    if (saved && saved.subviews)
+      saved.subviews.forEach(function(page) { previous[page.path] = page })
+    const result = []
+    for (const page of pages) {
+      if (!page || page.subview !== true || !Array.isArray(page.entityIds)
+          || page.entityIds.length > ConfigStore.MAX_DASHBOARD_ITEMS) continue
+      const prior = saved && saved.urlPath === page.urlPath && previous[page.path]
+      result.push(root.importablePage(page, prior))
+    }
+    return result
+  }
+
   function importView(view, ids, layout) {
     if (!root.connected || !view || !Array.isArray(ids)) return false
     var saved = root.importedViews.find(function(v) {
       return v.urlPath === view.urlPath && v.path === view.path
     })
     if (!ids.every(function(id) { return root.canImportEntity(id, saved) })) return false
-    var patch = ConfigStore.viewPatch(root.storedViews, {
-      urlPath: view.urlPath, path: view.path, title: view.title,
-      layout: layout, sections: view.sections, entityIds: ids
-    }, root.demoMode, root.currentOrigin())
+    var patch = ConfigStore.viewPatch(root.storedViews, Object.assign({}, view, {
+      layout: layout, entityIds: ids, subviews: root.importableSubviews(view.subviews, saved)
+    }), root.demoMode, root.currentOrigin())
     return !!patch && root.saveConfig(patch, true)
   }
 
@@ -1375,7 +1415,11 @@ QtObject {
       entityArea: root.entityArea,
       areaNames: root.areaNames
     }, Model)
-    var headings = root.currentTab && root.currentTab.headings
+    if (root.navigation.blocked[entityId] || root.navigation.actions[entityId]) {
+      row.control = "none"
+      row.expandable = false
+    }
+    var headings = root.navigation.page && root.navigation.page.headings
     row.sectionTitle = headings && headings[entityId] || ""
     return row
   }
@@ -1417,13 +1461,35 @@ QtObject {
   readonly property var activeView: root.currentTab && root.currentTab.viewId
     ? root.importedViews.find(function(view) { return view.id === root.currentTab.viewId }) || null
     : null
+  readonly property var navigation: EntityStore.viewNavigation(
+    root.currentTab, root.activeView, root.subviewTrail)
+
+  function openSubview(path) {
+    if (!root.navigation.links.some(function(link) { return link.path === path })) return false
+    const ancestor = root.subviewTrail.indexOf(path)
+    if (path === root.activeView.path) root.subviewTrail = []
+    else if (ancestor >= 0) root.subviewTrail = root.subviewTrail.slice(0, ancestor + 1)
+    else root.subviewTrail = root.subviewTrail.concat([path])
+    root.rebuildPage()
+    return true
+  }
+
+  function leaveSubview(all) {
+    if (!root.subviewTrail.length) return false
+    root.subviewTrail = all ? [] : root.subviewTrail.slice(0, -1)
+    root.rebuildPage()
+    return true
+  }
 
   function entityIdsForActiveTab() {
-    return root.currentTab ? root.currentTab.entityIds : []
+    return root.navigation.page ? root.navigation.page.entityIds : []
   }
 
   function setActiveTab(tabId) {
-    if (root.activeTab === tabId) return
+    if (root.activeTab === tabId) {
+      root.leaveSubview(true)
+      return
+    }
     root.activeTab = tabId
     root.rebuildRows()
     selectedTabSaveDebounce.restart()
@@ -1432,6 +1498,12 @@ QtObject {
   function rebuildRows() {
     root.tabs = root.computeTabs()
     root.tabsRevision++
+    if (root.subviewTrail.length !== root.navigation.titles.length)
+      root.subviewTrail = root.subviewTrail.slice(0, root.navigation.titles.length)
+    root.rebuildPage()
+  }
+
+  function rebuildPage() {
     var entityIds = root.entityIdsForActiveTab()
 
     rows.clear()

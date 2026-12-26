@@ -247,6 +247,204 @@ eq("reject malformed dashboard entries",
    Config.dashboardList([{ title: "Wall", urlPath: "wall-panel" }, {}, null,
      { title: "Fake", urlPath: "../../" }]), [{ title: "Wall", urlPath: "wall-panel" }]);
 
+const link = path => ({ path, title: path });
+const graph = Config.dashboardViews(view.urlPath, [
+  { ...view, links: [null, link("../home"), link("https://example.org"), link("home"),
+      { ...link("room"), title: " <Room>\n", action: "unsafe" }, link("room"),
+      link("ordinary"), link("away"), link("missing"), link("empty")],
+    sections: [
+      { title: "Climate", entityIds: ["light.b"], links: [
+        { ...link("~i~2"), entityId: "light.b", data: "unsafe" },
+        { ...link("x"), entityId: "switch.a" }] },
+      { title: "More", entityIds: [], links: [link("constructor")] }
+    ] },
+  { ...view, path: "room", subview: true, entityIds: [], links: [link("~i~2")] },
+  { ...view, path: "~i~2", subview: true, layout: "tabs",
+    entityIds: ["sensor.a", "sensor.a"], links: [link("room"), link("~i~2")] },
+  { ...view, path: "constructor", subview: true, links: [link("~i~2")] },
+  { ...view, path: "ordinary", subview: "true" },
+  { ...view, path: "unrelated", subview: true },
+  { ...view, path: "empty", subview: true, entityIds: [], links: [link("loop")] },
+  { ...view, path: "loop", subview: true, entityIds: [], links: [link("empty")] }
+]);
+eq("links allow only distinct internal keys and plain labels", graph[0].links,
+   [link("home"), { path: "room", title: "‹Room›" }, link("ordinary"),
+    link("away"), link("missing"), link("empty")]);
+eq("only the section's own entities can own a link", graph[0].sections[0].links,
+   [{ ...link("~i~2"), entityId: "light.b" }]);
+eq("a navigation-only section survives the preview", graph[0].sections[1],
+   { title: "More", entityIds: [], links: [link("constructor")] });
+eq("opting out removes sections with no available destination or device",
+   Config.savedView(graph[0]).sections.map(section => section.title), ["Climate", "Home"]);
+const linked = Config.withSubviews(graph[0], [
+  ...graph, { ...graph[1], urlPath: "another", path: "away" }
+]);
+eq("following links is local, cycle-safe, and skips empty branches",
+   linked.subviews.map(v => v.path), ["room", "~i~2", "constructor"]);
+eq("collecting subviews leaves previews untouched", graph[0].subviews, undefined);
+eq("a linked page uses inline sections and unique entities",
+   [linked.subviews[1].layout, linked.subviews[1].entityIds], ["sections", ["sensor.a"]]);
+eq("a subview imported independently excludes itself",
+   Config.withSubviews(graph[2], graph).subviews, []);
+const editedGraph = Config.viewPatch([], {
+  ...linked, layout: "tabs", subviews: [
+    { ...linked.subviews[0], id: "unsafe", origin: originB, subviews: ["unsafe"] },
+    ...linked.subviews.slice(1), graph[5]
+  ]
+}, false, originA);
+eq("a layout change and reload preserve the flat, revalidated graph",
+   Config.parse(Config.serialize(Config.viewPatch(editedGraph.views,
+     { ...editedGraph.views[0], layout: "sections" }, false, originA)), []).config.views,
+   [{ ...linked, subview: undefined, origin: originA }]);
+eq("loading cannot trust extra child fields or disconnected pages",
+   Config.savedViews([{ ...linked, subviews: [
+     ...linked.subviews.map(v => ({ ...v, token: "unsafe", subviews: [graph[5]] })),
+     graph[5]
+   ] }])[0].subviews, linked.subviews);
+eq("subviews can also be saved as standalone tabs",
+   Config.savedViews([graph[2]])[0].subview, true);
+const navOnly = Config.viewPatch([], Config.withSubviews(graph[1], graph), true);
+eq("a link-only tab with content below it can be saved",
+   Config.savedViews(navOnly.demoViews, true)[0].subviews.map(v => v.path), ["~i~2"]);
+eq("an empty cycle cannot become a tab",
+   Config.viewPatch([], { ...graph[6], subviews: graph }, true), null);
+const deselected = Config.viewPatch([], {
+  ...linked, entityIds: ["switch.a"], links: [{ ...link("room"), entityId: "light.b" }]
+}, true).demoViews[0];
+eq("cleared entity links and fully cleared sections disappear together",
+   [deselected.links, deselected.sections.map(v => v.title), deselected.subviews.map(v => v.path)],
+   [undefined, ["More", "Home"], ["constructor", "~i~2", "room"]]);
+const helpers = Config.dashboardViews(view.urlPath, [{
+  ...view, sections: [{ title: "Helpers", entityIds: view.entityIds, links: [
+    { ...link("room"), entityId: "light.b",
+      sourceIds: ["switch.a", "light.foreign", "light.b", "switch.a", "bad"] },
+    { ...link("constructor"), sourceIds: ["light.b"] }
+  ] }]
+}])[0];
+eq("tap sources are unique and retain their own order inside a section",
+   helpers.sections[0].links[0].sourceIds, ["switch.a", "light.b"]);
+const partial = Config.viewPatch([], {
+  ...Config.withSubviews(helpers, graph), entityIds: ["switch.a"]
+}, false, originA).views[0];
+eq("partial deselection preserves only surviving tap sources",
+   partial.sections[0].links, [{ ...link("room"), sourceIds: ["switch.a"] }]);
+eq("deselection removes subviews that are no longer reachable",
+   partial.subviews.map(v => v.path), ["room", "~i~2"]);
+eq("reloading keeps the filtered navigation helpers",
+   Config.savedViews([partial])[0], partial);
+const manyIds = Array.from({length: 256}, (_, i) => "sensor.v" + i);
+const manyPages = Array.from({length: 18}, (_, i) => ({
+  ...view, path: "child" + i, subview: true,
+  entityIds: i ? manyIds : manyIds.concat("sensor.extra")
+}));
+const bounded = Config.savedViews([{ ...view, entityIds: manyIds,
+  links: manyPages.map(v => link(v.path)), subviews: manyPages }])[0];
+eq("linked pages share a bounded entity budget and a per-page limit",
+   [bounded.subviews.length, bounded.subviews[0].path], [15, "child1"]);
+const maxPages = Array.from({length: 128}, (_, i) => ({
+  ...view, path: "page" + i, subview: true, links: [link("page" + (i + 1))]
+}));
+const deep = Config.withSubviews({ ...view, links: [link("page0")] }, maxPages);
+eq("the dashboard limit counts the root and every nested page", deep.subviews.length, 127);
+eq("oversized lists of nested pages are discarded",
+   Config.savedViews([{ ...deep, subviews: [...maxPages, maxPages[0]] }])[0].subviews,
+   undefined);
+const fullLinks = manyPages.slice(1, 17).map(v => ({
+  ...v, links: [{ ...link("settings"), sourceIds: manyIds }]
+}));
+eq("the dashboard accepts exactly 4096 tap sources",
+   Config.dashboardViews(view.urlPath, fullLinks).length, 16);
+eq("adding one more navigation reference exceeds the dashboard budget",
+   Config.dashboardViews(view.urlPath, [
+     ...fullLinks, { ...view, entityIds: [], links: [link("settings")] }
+   ]), []);
+
+const repeated = {
+  ...view, layout: "tabs",
+  sections: [
+    { title: "Status", entityIds: ["switch.a"] },
+    { title: "Controls", entityIds: ["light.b", "switch.a"],
+      links: [{ ...link("room"), sourceIds: ["switch.a"], standalone: true }] },
+    { title: "Duplicate", entityIds: ["switch.a"], links: [
+      { ...link("room"), sourceIds: ["switch.a"] }, link("constructor")
+    ] }
+  ]
+};
+const duplicate = Config.savedView(Config.withSubviews(repeated, graph));
+eq("repeated references keep the first row and transfer later tap actions to it",
+   duplicate.sections[0], { title: "Status", entityIds: ["switch.a"],
+     links: [{ ...link("room"), sourceIds: ["switch.a"] }] });
+eq("independent buttons keep their own sections when a row moves",
+   duplicate.sections.slice(1).map(s => [s.entityIds, s.links]),
+   [[["light.b"], [link("room")]], [[], [link("constructor")]]]);
+eq("a round trip preserves relocated actions and button-only groups",
+   Config.savedView(duplicate), duplicate);
+const shared = { ...view, links: [
+  { ...link("room"), sourceIds: ["switch.a"], standalone: true }
+] };
+eq("a shared shortcut survives deselecting the helper",
+   Config.savedView({...shared, entityIds: ["light.b"]}).links, [link("room")]);
+eq("a shared shortcut stays distinct from the helper's tap",
+   Config.savedView(shared).links[0].standalone, true);
+const repeatedOnly = { ...repeated, sections: [
+  repeated.sections[0],
+  { title: "Duplicate", entityIds: ["switch.a"], links: [
+    { ...link("room"), sourceIds: ["switch.a"] }
+  ] }
+] };
+eq("a section of entirely duplicate rows still protects the first occurrence",
+   Config.savedView(repeatedOnly).sections.find(s => s.title === "Status").links,
+   [{ ...link("room"), sourceIds: ["switch.a"] }]);
+const unsafeTap = { ...repeatedOnly, blockedIds: ["bad", "switch.b"],
+  sections: [repeated.sections[0], {title:"Duplicate", entityIds:["switch.a"],
+    blockedIds: ["light.b","switch.a","switch.a","x"]}] };
+eq("failed navigation stays blocked after filtering and reopening",
+   Config.savedView(Config.savedView(unsafeTap)).blockedIds, ["switch.a"]);
+eq("deselection removes navigation blockers",
+   Config.savedView({...unsafeTap, entityIds:["light.b"]}).blockedIds, undefined);
+eq("invalid routes never recover the default action",
+   Config.savedView({...view, links: [{ ...link("../invalid"), sourceIds:["switch.a"] }]}).blockedIds,
+   ["switch.a"]);
+eq("an excess of link sources cannot discard the safety metadata",
+   Config.savedView({...view, links:[{ ...link("room"),
+     sourceIds: Array(4097).fill("switch.a") }]}), null);
+
+const badgeView = Config.savedView({...view, entityIds:["sensor.badge","light.b","switch.a"],
+  sections:[{title:"Lights",entityIds:["light.b"]}]});
+eq("ungrouped rows before and after the sections retain dashboard order",
+   Config.savedView(badgeView).sections.flatMap(s=>s.entityIds), badgeView.entityIds);
+
+const roomA = {title:"Room", entityIds:[], links:[link("a")]};
+const roomAB = {...roomA, links:[link("a"),link("b")]};
+const moved = [roomAB,roomA];
+for (const prior of [roomA,{...roomA,sourceIndex:0}]) {
+  eq("a shared path cannot restore the wrong shortcut after reordering",
+     [...Config.restoredShortcuts(moved,[prior])], [1]);
+}
+eq("equal groups can retain a single selection",
+   [...Config.restoredShortcuts([roomA,roomA],[{...roomA,sourceIndex:1}])], [1]);
+
+const roomBC = {...roomA,links:[link("b"),link("c")]};
+eq("a partial match must not replace a removed group with a previously skipped one",
+   [...Config.restoredShortcuts([roomBC],[roomAB])], []);
+const roomDesk = {...roomA,links:[{...link("a"), title:"Desk"}]};
+eq("button labels distinguish shared paths on reorder",
+   [...Config.restoredShortcuts([roomA,roomDesk],[{...roomDesk,sourceIndex:0}])], [1]);
+
+const mixedGroup = {...roomA,entityIds:["light.b"]};
+eq("a mixed section cannot steal the matching shortcut-only section on reload",
+   [...Config.restoredShortcuts([mixedGroup, roomA],[{...roomA,sourceIndex:0}, mixedGroup])], [1]);
+
+const badgeFirst = Config.dashboardViews("rooms", [{
+  ...view, entityIds:["switch.a", "light.b"], leadingCount: 1, sections:[
+    {title:"Lights",entityIds:["light.b"]},
+    {title:"Switches",entityIds:["switch.a"],links:[{...link("room"),sourceIds:["switch.a"]}]}
+  ]
+}])[0];
+eq("a repeated badge stays first and inherits the later tile's navigation",
+   Config.savedView(badgeFirst).sections[0],
+   {title:"Home",entityIds:["switch.a"],links:[{...link("room"),sourceIds:["switch.a"]}]});
+
 console.log();
 if (failures) {
   console.log(`FAILED: ${failures} of ${checks} checks`);

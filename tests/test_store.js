@@ -144,6 +144,47 @@ const single = Store.viewTabs({ ...homeView, layout: "tabs",
 eq("a single remaining section uses the view title and an inline heading",
    single.map(t => [t.id, t.title, t.headings]), [[homeView.id, "Home", {"light.a": "Lights"}]]);
 
+const jump = {title: "Details", path: "room", sourceIds: ["switch.c"]};
+const withLink = { ...homeView, sections: [
+  {...homeView.sections[0], links: [jump]}, homeView.sections[1]
+] };
+const fallback = Store.viewNavigation(Store.viewTabs(withLink)[0], withLink, []);
+eq("an omitted target never becomes a toggle", fallback.blocked["switch.c"], true);
+const nested = { ...withLink, subviews: [
+  {path: "room", title: "Room", sections: [], entityIds: ["sensor.b"] }
+] };
+const page = Store.viewNavigation(Store.viewTabs(nested)[0], nested, ["room"]);
+eq("navigate to the child with its button title",
+   [page.titles, page.page.entityIds], [["Details"], ["sensor.b"]]);
+eq("a stale trail cannot open a missing child",
+   Store.viewNavigation(Store.viewTabs(withLink)[0], withLink, ["room"]).titles, []);
+
+const shared = {...nested, blockedIds: ["light.a"], sections: [
+  {...homeView.sections[0], links: [{...jump, standalone: true}]}, homeView.sections[1]
+]};
+for (const layout of ["tabs", "sections"]) {
+  const projection = Store.viewNavigation(Store.viewTabs({...shared, layout})[0], shared, []);
+  eq("independent button and associated tap are both available in " + layout,
+     [projection.buttons.map(l => l.path), projection.actions["switch.c"].path],
+     [["room"], "room"]);
+  eq("the selected row stays inert in " + layout, projection.blocked["light.a"], true);
+  const conflict = Store.viewNavigation(Store.viewTabs({...shared, layout,
+    blockedIds:["switch.c"]})[0], shared, []);
+  eq("a blocked tap takes priority over any surviving destination in " + layout,
+     [conflict.actions["switch.c"], conflict.blocked["switch.c"]], [undefined,true]);
+}
+const childBlocked = {...nested, subviews:[{...nested.subviews[0], blockedIds:["sensor.b"]}]};
+eq("a nested page applies its own blockers",
+   Store.viewNavigation(Store.viewTabs(childBlocked)[0], childBlocked, ["room"]).blocked,
+   {"sensor.b":true});
+
+const shortcut = {title:"Shortcut", path:"room"};
+const namedButton = Store.viewTabs({...nested, sections:[
+  nested.sections[0], {...nested.sections[1], links:[shortcut]}
+]})[0];
+eq("the visible shortcut's label takes precedence in an inline breadcrumb",
+   Store.viewNavigation(namedButton, nested, ["room"]).titles, ["Shortcut"]);
+
 console.log();
 if (failures) {
   console.log(`FAILED: ${failures} of ${checks} checks`);

@@ -26,8 +26,9 @@ With the panel open, `j`/`k` or `↑`/`↓` traverse device rows and their
 expanded controls. Inside expanded controls, `←`/`→` move between selectors;
 otherwise they switch area tabs. `enter` activates the selected row or opens
 the selected dropdown. `e` expands its controls, `s` opens settings, `r`
-refreshes, `v` opens the view importer, `esc` closes, and `tab` moves to the
-next bar panel.
+refreshes, `v` opens the view importer, and `tab` moves to the next bar
+panel. Press `o` for the selected device's subview or the page's shortcuts.
+`Esc` goes back one level in a subview and closes the panel at the top level.
 
 ## Import a dashboard view
 
@@ -44,6 +45,24 @@ Choose how to display views with multiple sections.
 
 If just one section remains, its devices appear under the view title.
 The plugin remembers your preference if more sections return.
+
+**Include linked subviews** saves the pages reached through navigation
+buttons on this dashboard. Open a shortcut in its original section, then
+use the back arrow or `Esc` to return. A thermostat followed by status tiles
+that all link to the same settings page gets a gear button for that page.
+Selecting a status tile opens its linked page without toggling its helper.
+A navigation tile stays read-only if its destination is missing, ambiguous
+or excluded. Separate shortcuts to the same page remain available. Sections
+that contain only shortcuts can also be excluded in the import preview.
+
+The usual controls remain available on the settings page where supported.
+Temperature adjustment appears when the thermostat reports a setpoint.
+
+Linked pages keep their device order and open with inline sections. To
+choose individual entities for a separate tab, import the subview directly.
+To add links to an older import, select its dashboard, enable **Include
+linked subviews**, and click **Update view**. This follows explicit local
+navigation links only. It never opens external URLs or runs card actions.
 
 Click **Import view**. In the bar panel, the icon next to the gear switches
 between these layouts for the current view. Favorites, area groups and room
@@ -207,7 +226,9 @@ node    tests/test_row_model.js  # ListModel row projection
 node    tests/test_panel_state.js # pinned and temporary expansion state
 python3 tests/test_qml_style.py  # UI house style (fonts, palette, tokens)
 python3 tests/test_views.py      # isolated demo import if Omarchy is available
+python3 tests/test_subviews.py   # nested navigation and individual thermostat controls
 python3 tests/test_panel_cursor.py # keyboard and mouse regression with QtTest
+python3 tests/test_navigation_cursor.py # focus, scroll and refresh safety in subviews
 python3 tests/test_save_failure.py # failed writes and retries in a temporary home
 python3 tests/test_remove_connection.py # demo isolation and a simulated keyring
 ```

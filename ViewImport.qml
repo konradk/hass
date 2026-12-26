@@ -22,6 +22,7 @@ Item {
   property var views: []
   property var view: null
   property string layoutMode: "sections"
+  property bool includeSubviews: true
   // Only explicit choices belong to the draft. A reload can temporarily
   // omit a row without changing the user's choice for that entity.
   property var choices: Object.create(null)
@@ -35,6 +36,59 @@ Item {
   property string notice: ""
   readonly property var existing: view ? saved.find(function(v) { return v.id === picker.view.id }) : null
   readonly property var ids: view ? view.entityIds : []
+  // Shortcut-only sections have no row IDs to select. Their draft keys
+  // cannot collide with entity IDs, and never enter the saved entity list.
+  readonly property var restored: view && existing
+    ? ConfigStore.restoredShortcuts(view.sections, existing.sections) : new Set()
+
+  function shortcutKey(group, index) {
+    const key = ConfigStore.shortcutSignature(group)
+    let occurrence = 0
+    for (let i = 0; view && i < index && i < view.sections.length; i++) {
+      const earlier = view.sections[i]
+      if (!earlier.entityIds.length && ConfigStore.shortcutSignature(earlier) === key) occurrence++
+    }
+    return "@" + key + occurrence
+  }
+
+  function shortcutSkipped(group, index) {
+    const checked = choices[shortcutKey(group, index)]
+    if (checked !== undefined) return !checked
+    return !!existing && (!!existing.subviews || existing.skipShortcuts === true)
+      && !restored.has(index)
+  }
+
+  readonly property var draft: {
+    if (!view || managing) return view
+    const page = service.importablePage(view, existing, choices, restored)
+    const groups = page.sections.filter(function(section, i) {
+      const original = picker.view.sections[i]
+      return original.entityIds.length || !picker.shortcutSkipped(original, i)
+    })
+    return Object.assign({}, page, {sections: groups})
+  }
+
+  readonly property var previewRows: {
+    if (!view) return []
+    const result = []
+    const groups = view.sections.length ? view.sections : [view]
+    groups.forEach(function(group, index) {
+      const title = group === picker.view ? "" : group.title
+      if (!group.entityIds.length && group.links) {
+        result.push({entityId: "", heading: title, shortcut: group, groupIndex: index,
+                     members: [picker.shortcutKey(group, index)]})
+      }
+      group.entityIds.forEach(function(id, i) {
+        result.push({entityId: id, heading: i === 0 ? title : "",
+                     members: i === 0 ? group.entityIds : []})
+      })
+    })
+    return result
+  }
+  readonly property var childPages: !view || managing ? [] : service.importableSubviews(views, existing)
+  readonly property var linked: !view || managing ? null
+    : ConfigStore.withSubviews(Object.assign({}, draft, {entityIds: selected}), childPages)
+  readonly property int linkCount: linked && linked.subviews ? linked.subviews.length : 0
   readonly property var excluded: {
     const skip = Object.create(null)
     const prior = existing && !managing ? new Set(existing.entityIds) : null
@@ -45,20 +99,22 @@ Item {
     })
     return skip
   }
-  readonly property var selected: ids.filter(function(id) {
-    return !picker.excluded[id] && picker.service.canImportEntity(id, picker.existing)
-  })
+  readonly property var selected: draft ? draft.entityIds.filter(function(id) {
+    return !picker.excluded[id]
+  }) : []
   readonly property bool tooMany: selected.length > ConfigStore.MAX_VIEW_ITEMS
   readonly property bool full: !existing && saved.length >= ConfigStore.MAX_VIEWS
   readonly property bool canSave: managing
     ? !!existing && layoutMode !== existing.layout
-    : service.connected && selected.length > 0 && !tooMany && !full
+    : service.connected && (selected.length > 0 || (includeSubviews && linkCount > 0))
+      && !tooMany && !full
 
   function choose(candidate) {
     notice = ""
     removal = null
     view = candidate || null
     layoutMode = existing ? existing.layout : "sections"
+    includeSubviews = !existing || !!existing.subviews || existing.skipShortcuts === true
     choices = Object.create(null)
     preview.positionViewAtBeginning()
     if (view) Qt.callLater(revealChoice)
@@ -77,6 +133,7 @@ Item {
     if (!view) return
     if (reloadTarget && view.id === reloadTarget.id) {
       layoutMode = reloadTarget.layout
+      includeSubviews = reloadTarget.includeSubviews
       choices = reloadTarget.choices
     }
     reloadTarget = null
@@ -105,7 +162,7 @@ Item {
       const dashboard = dashboards[dashboardIndex]
       reloadTarget = dashboard || managing ? {
         urlPath: dashboard ? dashboard.urlPath : null, id: view ? view.id : "",
-        layout: layoutMode, choices: choices
+        layout: layoutMode, choices: choices, includeSubviews: includeSubviews
       } : null
     }
     resetSource()
@@ -160,6 +217,15 @@ Item {
     if (!items.length) notice = "views.empty"
   }
 
+  function sectionSkipped(members) {
+    return members.some(function(id) {
+      if (picker.choices[id] === false) return true
+      if (!picker.excluded[id]) return false
+      return picker.service.canImportEntity(id, picker.existing) || (picker.draft
+        && picker.draft.sections.some(function(group) { return group.entityIds.includes(id) }))
+    })
+  }
+
   function setChecked(members, checked) {
     const next = Object.assign(Object.create(null), choices)
     members.forEach(function(id) { next[id] = checked })
@@ -171,8 +237,13 @@ Item {
   function save() {
     if (!canSave) return
     removal = null
+    // Distinguish skipping the last shortcut section from opting out of
+    // subviews entirely. Only the former needs a saved exclusion.
+    let candidate = includeSubviews && linked ? linked : draft
+    if (!managing && !linkCount && draft.sections.length < view.sections.length)
+      candidate = Object.assign({}, candidate, {skipShortcuts: true})
     const success = managing ? service.setViewLayout(view.id, layoutMode)
-                             : service.importView(view, selected, layoutMode)
+      : service.importView(candidate, selected, layoutMode)
     if (!success) {
       notice = "views.failed"
       return
@@ -397,36 +468,42 @@ Item {
           }
         }
       }
+      Toggle {
+        id: subviewChoice
+        anchors { left: parent.left; right: parent.right; top: entityHeader.bottom }
+        visible: picker.linkCount > 0
+        height: visible ? implicitHeight : 0
+        fontFamily: picker.family
+        foreground: picker.fg
+        titleSize: Style.font.bodySmall
+        label: picker.catalog.t("views.includeSubviews").arg(Commons.I18n.formatNumber(picker.linkCount))
+        checked: picker.includeSubviews
+        onClicked: {
+          picker.includeSubviews = !picker.includeSubviews
+          picker.notice = ""
+          picker.removal = null
+        }
+      }
       LabelText {
-        anchors { left: parent.left; right: parent.right; top: entityHeader.bottom; topMargin: Style.spacing.xl }
-        visible: !!picker.view && !picker.ids.length
+        anchors { left: parent.left; right: parent.right; top: subviewChoice.bottom; topMargin: Style.spacing.xl }
+        visible: !!picker.view && !picker.previewRows.length && !picker.linkCount && !picker.view.subviews
         text: picker.catalog.t("views.noEntities")
         wrapMode: Text.WordWrap
         color: picker.dim
       }
       ListView {
         id: preview
-        anchors { left: parent.left; right: parent.right; top: entityHeader.bottom; bottom: parent.bottom }
+        anchors { left: parent.left; right: parent.right; top: subviewChoice.bottom; bottom: parent.bottom }
         anchors.topMargin: Style.spacing.md
         clip: true
         spacing: Style.spacing.xxs
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-        model: {
-          var groups = picker.view ? picker.view.sections : []
-          var result = []
-          if (!groups.length) groups = [{ title: "", entityIds: picker.ids }]
-          groups.forEach(function(group) {
-            group.entityIds.forEach(function(id, i) {
-              result.push({ entityId: id, heading: i === 0 ? group.title : "",
-                            members: i === 0 ? group.entityIds : [] })
-            })
-          })
-          return result
-        }
+        model: picker.previewRows
         delegate: Column {
           id: entry
           required property var modelData
           readonly property string entityId: modelData.entityId
+          readonly property bool shortcut: !!modelData.shortcut
           readonly property bool available: !!picker.service.states[entityId]
           readonly property bool selectable: picker.service.canImportEntity(entityId, picker.existing)
           readonly property bool checked: selectable && !picker.excluded[entityId]
@@ -445,10 +522,10 @@ Item {
             Button {
               id: groupChoice
               anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-              visible: !picker.managing && picker.view && picker.view.sections.length > 1
-              readonly property bool anySkipped: entry.modelData.members.some(function(id) {
-                return !!picker.excluded[id] && picker.service.canImportEntity(id, picker.existing)
-              })
+              visible: !picker.managing && picker.view && (picker.view.sections.length > 1 || entry.shortcut)
+              readonly property bool anySkipped: entry.shortcut
+                ? picker.shortcutSkipped(entry.modelData.shortcut, entry.modelData.groupIndex)
+                : picker.sectionSkipped(entry.modelData.members)
               text: picker.catalog.t(anySkipped ? "views.addSection" : "views.skipSection")
               fontFamily: picker.family
               fontSize: Style.font.caption
@@ -456,7 +533,15 @@ Item {
               onClicked: picker.setChecked(entry.modelData.members, anySkipped)
             }
           }
+          LabelText {
+            visible: entry.shortcut
+            width: parent.width
+            text: entry.shortcut ? entry.modelData.shortcut.links.map(link => link.title).join(" · ") : ""
+            opacity: groupChoice.anySkipped ? 0.5 : 1
+            color: picker.dim
+          }
           CursorSurface {
+            visible: !entry.shortcut
             width: parent.width
             implicitHeight: description.implicitHeight + Style.spacing.md * 2
             hasCursor: rowHover.hovered && enabled
@@ -478,7 +563,7 @@ Item {
               spacing: Style.spacing.xxs
               LabelText {
                 width: parent.width
-                text: picker.service.displayName(entry.entityId)
+                text: entry.shortcut ? "" : picker.service.displayName(entry.entityId)
               }
               LabelText {
                 width: parent.width

@@ -38,6 +38,11 @@ CursorSurface {
 
   signal expandToggled()
   signal cursorRequested(int controlIndex)
+  signal subviewRequested(string path)
+  // An HA navigation tile may be backed by a switch. Opening it should
+  // never send a command to the helper that supplies its status.
+  readonly property var destination: hass ? hass.navigation.actions[entityId] : null
+  readonly property var details: hass ? hass.navigation.settings[entityId] : null
   readonly property ClimateControls climate: expansion.item as ClimateControls
 
   property bool expanded: false
@@ -68,10 +73,11 @@ CursorSurface {
   current: expanded
   implicitHeight: layout.implicitHeight + Style.spacing.rowPaddingX
 
-  readonly property bool actionable: available
-    && (control !== "none" || expandable)
+  readonly property bool actionable: !!destination || (available
+    && (control !== "none" || expandable))
 
   readonly property string actionTooltip: {
+    if (destination) return destination.title
     if (!actionable) return ""
     if (expandable) return row.expanded ? "Collapse" : "Show controls"
     switch (control) {
@@ -83,6 +89,7 @@ CursorSurface {
   }
 
   function bodyClicked() {
+    if (destination) { subviewRequested(destination.path); return }
     if (!hass || !available) return
     if (expandable) expandToggled()
     else activate()
@@ -90,6 +97,7 @@ CursorSurface {
 
   // Keyboard Enter. Stays on/off, because `e` already expands.
   function activate() {
+    if (destination) { subviewRequested(destination.path); return }
     if (!hass || !available) return
     switch (control) {
     case "toggle": hass.toggleEntity(actionEntityId); break
@@ -216,16 +224,29 @@ CursorSurface {
         Text {
           textFormat: Text.PlainText
           anchors.verticalCenter: parent.verticalCenter
-          visible: row.control === "activate"
+          visible: !row.destination && row.control === "activate"
           text: "󰐊"                          // md-play
           color: row.available ? row.fg : row.inactive
           font.family: row.family
           font.pixelSize: Style.font.heading
         }
 
+        Loader {
+          anchors.verticalCenter: parent.verticalCenter
+          active: !!row.details && !row.destination
+          visible: active
+          sourceComponent: PanelActionButton {
+            iconText: "󰒓"
+            tooltipText: row.details ? row.details.title : ""
+            foreground: row.dim
+            fontFamily: row.family
+            onClicked: if (row.details) row.subviewRequested(row.details.path)
+          }
+        }
+
         ToggleSwitch {
           anchors.verticalCenter: parent.verticalCenter
-          visible: row.control === "toggle" || row.control === "lock"
+          visible: !row.destination && (row.control === "toggle" || row.control === "lock")
           checked: row.isOn
           busy: row.pending
           // cursorRing follows `interactive`; left on it draws a ring on top
@@ -242,14 +263,18 @@ CursorSurface {
 
         PanelActionButton {
           anchors.verticalCenter: parent.verticalCenter
-          visible: row.expandable || row.reserveExpandSlot
-          enabled: row.expandable
-          opacity: row.expandable ? 1.0 : 0.0
-          iconText: row.expanded ? "󰅃" : "󰅀"   // md-chevron_up / md-chevron_down
-          tooltipText: row.expanded ? "Collapse" : "Show controls"
+          visible: !!row.destination || row.expandable || row.reserveExpandSlot
+          enabled: !!row.destination || row.expandable
+          opacity: enabled ? 1.0 : 0.0
+          iconText: row.destination ? (Commons.I18n.rightToLeft ? "󰅁" : "󰅂")
+            : row.expanded ? "󰅃" : "󰅀"
+          tooltipText: row.destination ? row.destination.title : row.expanded ? "Collapse" : "Show controls"
           foreground: row.dim
           fontFamily: row.family
-          onClicked: row.expandToggled()
+          onClicked: {
+            if (row.destination) row.subviewRequested(row.destination.path)
+            else row.expandToggled()
+          }
         }
       }
     }

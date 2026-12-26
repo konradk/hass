@@ -49,5 +49,8 @@
   "views.full": "Puoi salvare fino a %1 viste. Rimuovine una prima di importarne un’altra.",
   "views.failed": "Salvataggio non riuscito. Controlla i permessi di scrittura e riprova.",
   "views.subview": "Sottovista",
+  "views.includeSubviews": "Includi le sottoviste collegate (%1)",
+  "views.openSubviews": "Sottoviste (%1)",
+  "views.back": "Torna a %1",
   "views.count": { "one": "%1 entità", "other": "%1 entità" }
 }

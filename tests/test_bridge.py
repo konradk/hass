@@ -212,13 +212,13 @@ def test_read_only_dashboard_import():
                        "scene.cook", "scene.dine", "camera.garden", "light.garden"]
         check("keeps unique display and target entities in view and section order",
               len(views) == 5 and views[0] == {
-                  "title": "Cucina", "path": "cucina", "entityIds": [
+                  "title": "Cucina", "path": "cucina", "leadingCount": 2, "entityIds": [
                       "sensor.temp", "binary_sensor.door", "switch.oven", "light.pantry", "light.desk",
                       "scene.cook", "scene.dine", "camera.garden", "light.garden"],
                   "sections": [{"title": "Cottura", "entityIds": section_ids},
                                {"title": "Parete", "entityIds": ["switch.oven"]},
                                {"title": "Section 3", "entityIds": []}]}
-              and views[1] == {"title": "<b>Sala</b>", "path": "~i~1", "subview": True,
+              and views[1] == {"title": "View 2", "path": "~i~1", "subview": True,
                                "entityIds": ["light.test"]}
               and views[3]["path"] == "~d~2~cucina", views)
         check("only explicit IDs in Markdown templates, without rendering Jinja",
@@ -294,6 +294,250 @@ def test_dashboard_rows_and_paths():
         server.stop()
 
 
+def test_dashboard_subview_links():
+    print("dashboards: only unambiguous navigation to local subviews")
+    server = FakeHA()
+    bridge = BridgeProc()
+    try:
+        token = "TEST_PRIVATE_TOKEN"
+
+        def navigate(path):
+            return {"action": "navigate", "navigation_path": path}
+
+        valves = navigate("/wall-panel/valves")
+        heating = navigate("/wall-panel/2")
+        room = navigate("/wall-panel/room-2")
+        office = navigate("/wall-panel/12")
+        server.dashboard_configs["wall-panel"] = {"views": [
+            {"path": "home", "sections": [
+                {"cards": [{"type": "conditional", "card": {"type": "vertical-stack", "cards": [
+                    {"type": "button", "name": "Radiators", "tap_action": valves},
+                    {"name": "Duplicate", "hold_action": valves}]}}]},
+                {"cards": [{"type": "tile", "entity": "climate.hall", "name": "Hall",
+                            "icon_tap_action": valves}]}
+            ], "badges": [
+                "sensor.outdoor", "climate.hall",
+                {"name": "{{ private }}", "double_tap_action": heating},
+                {"name": token, "tap_action": room},
+                {"name": "[[[ private ]]]", "tap_action": office}]},
+            {"title": "Valves", "path": "valves", "subview": True, "cards": [
+                {"tap_action": valves}, {"tap_action": navigate("/wall-panel/home")}]},
+            {"title": "Heating", "subview": True},
+            {"title": "Room", "path": "room-2", "subview": True},
+            {"title": "Office", "path": "12", "subview": True},
+            {"cards": [
+                {"type": "tile", "entity": "climate.hall"},
+                {"type": "vertical-stack", "cards": [
+                    {"type": "markdown", "content": "Room", "tap_action": {"action": "more-info"}},
+                    *[{"type": "conditional", "card": {"type": "tile", "entity": "input_boolean." + name,
+                                                       "tap_action": heating, "icon_tap_action": heating,
+                                                       "badges": [{"entity": "sensor.room"}]}}
+                      for name in ("a", "a", "b")],
+                    {"type": "tile", "entity": "input_boolean.c", "hold_action": heating}]},
+                {"type": "tile", "entity": "climate.office", "tap_action": office},
+                {"type": "tile", "entity": "climate.kitchen"},
+                {"type": "vertical-stack", "cards": [{"tap_action": room}, {"tap_action": valves}]},
+                {"type": "tile", "entity": "climate.bath"},
+                {"type": "vertical-stack", "cards": [{"entity": "climate.extra"}, {"tap_action": room}]},
+            ]},
+            {"cards": [
+                {"type": "tile", "entity": "climate.one", "hold_action": valves},
+                {"type": "tile", "entity": "climate.two", "icon_tap_action": valves},
+                {"type": "tile", "entity": "input_boolean.x", "tap_action": room},
+                {"type": "tile", "entity": "input_boolean.x", "tap_action": office},
+                {"type": "button", "name": "Room settings", "tap_action": room},
+            ]},
+        ]}
+        invalid = [
+            "/wall-panel/one", "https://example.invalid/lovelace/one", "//lovelace/one",
+            "/lovelace/one#private", "/lovelace/one?private", "/lovelace/one/extra",
+            "/lovelace/../one", "/lovelace/%6fne", "/lovelace/unknown", "/lovelace/dup",
+            "/lovelace/4", "/lovelace/~i~4", "/lovelace/6", None, ["one"], {},
+        ]
+        server.dashboard_configs[None] = {"views": [
+            {"cards": [{"tap_action": navigate(path)} for path in invalid] + [
+                {"tap_action": {"action": "url", "navigation_path": "/lovelace/one"}},
+                {"unknown": {"tap_action": navigate("/lovelace/one")}}]},
+            {"path": "one", "subview": True},
+            {"path": "dup", "subview": True}, {"path": "dup"},
+            {"subview": True}, {"path": "4", "subview": True},
+            {"path": "bad/path", "subview": True},
+            {"cards": [{"type": "entities", "entities": [{"type": "conditional", "row": {
+                "hold_action": navigate("/lovelace/one")}}]}]},
+        ]}
+        server.dashboard_configs["buttons"] = {"views": [
+            {"title": "Zona #2 / Notte", "sections": [
+                {"title": "{{ private }}", "cards": [
+                    {"type": "heading", "heading": "Temperatura < 18 °C?"},
+                    {"type": "tile", "entity": "climate.landing"},
+                    {"type": "vertical-stack", "cards": [
+                        {"type": "button", "name": "Garage", "tap_action": navigate("/buttons/garage")}]}]},
+                {"title": "/api/foo?authSig=DEMO", "cards": [
+                    {"type": "heading", "heading": "files/camera#private"},
+                    {"type": "tile", "entity": "climate.den"},
+                    {"type": "vertical-stack", "cards": [
+                        {"type": "tile", "entity": "sensor.outside",
+                         "hold_action": navigate("/buttons/outside")}]}]},
+            ], "cards": [{"name": "image?authSig=DEMO", "tap_action": navigate("/buttons/front")}]},
+            {"path": "garage", "title": "{{ private }}", "subview": True},
+            {"path": "outside", "title": "/api/foo?authSig=DEMO", "subview": True},
+            {"path": "front", "title": "Front door", "subview": True},
+        ]}
+        first = navigate("/guard/first")
+        second = navigate("/guard/second")
+        invalid_target = navigate("/guard/first?authSig=DEMO")
+        server.dashboard_configs["guard"] = {"views": [
+            {"sections": [
+                {"cards": [
+                    {"entity": "lock.front", "tap_action": first},
+                    {"entity": "lock.back", "tap_action": invalid_target},
+                    {"entity": "lock.side", "tap_action": navigate("/guard/deleted")},
+                    {"entity": "switch.mode", "tap_action": second},
+                    {"entity": "switch.light", "hold_action": invalid_target}]},
+                {"cards": [
+                    {"entity": "lock.front", "tap_action": second},
+                    {"entity": "switch.mode", "tap_action": invalid_target}]},
+            ]},
+            {"path": "first", "subview": True, "title": "First"},
+            {"path": "second", "subview": True, "title": "Second"},
+            {"cards": [
+                {"type": "tile", "entity": "input_boolean.mode", "tap_action": first},
+                {"type": "button", "name": "Options", "tap_action": first}]},
+            {"cards": [
+                {"type": "tile", "entity": "climate.bath", "tap_action": first, "hold_action": second}]},
+            {"cards": [
+                {"type": "tile", "entity": "climate.kitchen"},
+                {"type": "vertical-stack", "cards": [
+                    {"type": "tile", "entity": "input_boolean.mode", "tap_action": first},
+                    {"type": "tile", "entity": "light.kitchen", "tap_action": {"action": "toggle"}}]}]},
+            {"cards": [
+                {"entity_id": "lock.gate", "tap_action": second},
+                {"entity_id": ["lock.front", "lock.side"], "tap_action": first},
+                {"entity": {"entity": "lock.back"}, "tap_action": invalid_target},
+                {"entity": "lock.a", "entity_id": "lock.b", "tap_action": invalid_target},
+                {"entity_ids": ["lock.one", "lock.two"], "tap_action": first},
+                {"type": "markdown", "content": "{{ states('lock.front_gate') }}",
+                 "tap_action": invalid_target}]},
+            {"cards": [
+                {"entity": "switch.a", "tap_action": first},
+                {"entity": "switch.b", "tap_action": first},
+                {"entity": "switch.b", "tap_action": second},
+                {"entity": "switch.c", "tap_action": second}]},
+            {"cards": [
+                {"type": "picture-glance", "tap_action": first, "entities": [
+                    {"entity": "switch.nested", "tap_action": second}]},
+                {"entity": "switch.card", "tap_action": first, "hold_action": {
+                    "action": "more-info", "entity_id": "light.other"}},
+                {"entity": "light.other", "tap_action": second}]},
+            {"cards": [
+                {"type": "picture-entity", "entity": "camera.gate", "camera_image": "camera.gate",
+                 "tap_action": first},
+                {"type": "picture-glance", "tap_action": second, "entities": [
+                    {"entity": "switch.child", "tap_action": {"action": "toggle"}},
+                    "switch.other", "switch.button", "switch.row", "switch.icon"]},
+                {"type": "entities", "entities": ["switch.row"]},
+                {"type": "tile", "entity": "switch.icon", "icon_tap_action": {"action": "toggle"}},
+                {"type": "tile", "entity": "switch.button", "tap_action": {"action": "toggle"}},
+                {"type": "tile", "entity": "switch.other", "tap_action": first}]},
+        ]}
+        bridge.send({"op": "config", "url": server.url, "token": token, "generation": 5})
+        bridge.wait_for(lambda e: e.get("phase") == "connected")
+        for i, path in enumerate(["wall-panel", "", "buttons", "guard"]):
+            bridge.send({"op": "dashboard", "generation": 5, "requestId": i, "urlPath": path})
+        custom = bridge.wait_for(lambda e: e.get("requestId") == 0, budget=3) or {}
+        views = custom.get("views", [])
+        check("section links deduplicate locally and distinguish button and entity names",
+              views and views[0].get("sections") == [
+                  {"title": "Section 1", "entityIds": [],
+                   "links": [{"path": "valves", "title": "Radiators"}]},
+                  {"title": "Section 2", "entityIds": ["climate.hall"],
+                   "links": [{"path": "valves", "title": "Valves", "entityId": "climate.hall"}]}])
+        check("badges precede sections even when their JSON key comes last",
+              views and views[0].get("leadingCount") == 2
+              and views[0].get("entityIds") == ["sensor.outdoor", "climate.hall"])
+        check("view links use internal identities and safe fallback titles",
+              len(views) == 7 and views[0].get("links") == [
+                  {"path": "~i~2", "title": "Heating"}, {"path": "~p~room-2", "title": "Room"},
+                  {"path": "~p~12", "title": "Office"}] and "links" not in views[1])
+        check("pair direct climate actions and only unambiguous adjacent stacks with their controls",
+              len(views) == 7 and views[5].get("links") == [
+                  {"path": "~i~2", "title": "Heating", "entityId": "climate.hall",
+                   "sourceIds": ["input_boolean.a", "input_boolean.b"], "standalone": True},
+                  {"path": "~p~12", "title": "Office", "entityId": "climate.office",
+                   "sourceIds": ["climate.office"]},
+                  {"path": "~p~room-2", "title": "Room"}, {"path": "valves", "title": "Valves"}])
+        check("navigation tiles keep their original positions among the devices",
+              len(views) == 7 and views[5].get("entityIds") == [
+                  "climate.hall", "input_boolean.a", "sensor.room", "input_boolean.b", "input_boolean.c",
+                  "climate.office", "climate.kitchen", "climate.bath", "climate.extra"])
+        check("ambiguous entity associations fall back to plain links with stable button labels",
+              len(views) == 7 and views[6].get("blockedIds") == ["input_boolean.x"]
+              and views[6].get("links") == [
+                  {"path": "valves", "title": "Valves"}, {"path": "~p~room-2", "title": "Room settings"},
+                  {"path": "~p~12", "title": "Office"}])
+        default = bridge.wait_for(lambda e: e.get("requestId") == 1, budget=3) or {}
+        views = default.get("views", [])
+        check("default dashboard resolves nested actions but rejects ambiguous or invalid paths",
+              len(views) == 8 and "links" not in views[0]
+              and views[-1].get("links") == [{"path": "one", "title": "View 2"}])
+        buttons = bridge.wait_for(lambda e: e.get("requestId") == 2, budget=3) or {}
+        views = buttons.get("views", [])
+        sections = views[0].get("sections", []) if views else []
+        check("unrelated buttons or hold actions after a thermostat remain independent links",
+              len(sections) == 2 and sections[0].get("links") == [{"path": "garage", "title": "Garage"}]
+              and sections[1].get("links") == [{"path": "outside", "title": "View 3"}])
+        check("view, section and link labels skip templates and URLs but keep ordinary punctuation",
+              [v["title"] for v in views] == ["Zona #2 / Notte", "View 2", "View 3", "Front door"]
+              and [s["title"] for s in sections] == ["Temperatura < 18 °C?", "Section 2"]
+              and views[0].get("links") == [{"path": "front", "title": "Front door"}])
+        guard = bridge.wait_for(lambda e: e.get("requestId") == 3, budget=3) or {}
+        views = guard.get("views", [])
+        sections = views[0].get("sections", []) if views else []
+        check("unresolved or conflicting taps stay blocked across sections, holds keep normal controls",
+              len(sections) == 2 and sections[0].get("blockedIds") == [
+                  "lock.front", "lock.back", "lock.side", "switch.mode"]
+              and sections[1].get("blockedIds") == ["lock.front", "switch.mode"]
+              and all("sourceIds" not in link for part in sections for link in part["links"]))
+        check("an independent shortcut survives sharing its target with a tile",
+              len(views) == 10 and views[3].get("links") == [
+                  {"path": "first", "title": "Options", "standalone": True, "sourceIds": ["input_boolean.mode"]}])
+        check("a different secondary destination cannot invalidate the primary climate tap",
+              len(views) == 10 and views[4].get("links") == [
+                  {"path": "first", "title": "First", "sourceIds": ["climate.bath"]},
+                  {"path": "second", "title": "Second"}])
+        check("mixed stacks cannot supply a thermostat gear for an unrelated page",
+              len(views) == 10 and views[5].get("links") == [
+                  {"path": "first", "title": "First", "sourceIds": ["input_boolean.mode"]}])
+        check("compound direct IDs cannot turn a navigation card into actionable devices",
+              len(views) == 10 and sorted(views[6].get("blockedIds", [])) == [
+                  "lock.a", "lock.b", "lock.back", "lock.front", "lock.front_gate", "lock.one",
+                  "lock.side", "lock.two"]
+              and views[6].get("links") == [
+                  {"path": "second", "title": "Second", "sourceIds": ["lock.gate"]},
+                  {"path": "first", "title": "First"}])
+        check("both choices for an ambiguous tap survive deselection of other helpers",
+              len(views) == 10 and views[7].get("blockedIds") == ["switch.b"]
+              and views[7].get("links") == [
+                  {"path": "first", "title": "First", "sourceIds": ["switch.a"], "standalone": True},
+                  {"path": "second", "title": "Second", "sourceIds": ["switch.c"], "standalone": True}])
+        check("parent taps do not block independently linked child cards or secondary targets",
+              len(views) == 10 and not views[8].get("blockedIds")
+              and views[8].get("links") == [
+                  {"path": "first", "title": "First", "sourceIds": ["switch.card"], "standalone": True},
+                  {"path": "second", "title": "Second", "sourceIds": ["switch.nested", "light.other"]}])
+        check("background images and secondary references cannot cancel independent child taps",
+              len(views) == 10 and not views[9].get("blockedIds")
+              and views[9].get("links") == [
+                  {"path": "first", "title": "First", "sourceIds": ["camera.gate", "switch.other"]},
+                  {"path": "second", "title": "Second"}])
+        output = json.dumps([custom, default, buttons, guard])
+        check("navigation actions never run or expose raw paths, templates or credentials",
+              not server.calls and all(s not in output for s in (token, "private", "authSig", "navigation_path")))
+    finally:
+        bridge.stop()
+        server.stop()
+
+
 def test_dashboard_failures_are_local():
     print("dashboards: malformed configurations and timeouts leave controls available")
     server = FakeHA(fail_requests=["lovelace/dashboards/list"])
@@ -305,9 +549,12 @@ def test_dashboard_failures_are_local():
         server.dashboard_configs["many-sections"] = {"views": [{"sections": [{}] * 129}]}
         server.dashboard_configs["big-sections"] = {"views": [{"sections": [
             {"cards": [{"entities": ["sensor.test_%s" % n for n in range(2049)]}]}] * 2}]}
+        server.dashboard_configs["big-links"] = {"views": [
+            {"cards": [{"tap_action": {"action": "navigate", "navigation_path": "/big-links/detail"}}]
+             * 4097}, {"path": "detail", "subview": True}]}
         bridge.send({"op": "config", "url": server.url, "token": "test-auth", "generation": 6})
         bridge.wait_for(lambda e: e.get("phase") == "connected")
-        requests = [None, "bad-panel", "big-panel", "many-sections", "big-sections", "slow-panel"]
+        requests = [None, "bad-panel", "big-panel", "many-sections", "big-sections", "big-links", "slow-panel"]
         for index, path in enumerate(requests):
             if path == "slow-panel":
                 server.delays["lovelace/config"] = 5.5
@@ -1127,6 +1374,7 @@ def main():
     for test in (test_live_happy_path,
                  test_read_only_dashboard_import,
                  test_dashboard_rows_and_paths,
+                 test_dashboard_subview_links,
                  test_dashboard_failures_are_local,
                  test_rejected_service_call_is_reported,
                  test_reports_the_unit_system,

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import Quickshell.Io
 import qs.Ui
 import qs.Commons
 import qs.Commons as Commons
@@ -13,8 +12,8 @@ Panel {
   id: root
   moduleName: "hass"
   ipcTarget: "hass"
-  // We own the target's single IpcHandler, so the methods below can sit
-  // alongside the base open/close/toggle.
+  // ShellIpc hands this target to one live widget across all monitors.
+  // Keep the regular panel methods alongside the HA-specific commands.
   manageIpc: false
 
   readonly property var hass: bar && bar.shell ? bar.shell.serviceFor("hass") : null
@@ -35,11 +34,29 @@ Panel {
   readonly property int rowCount: serviceReady ? hass.rows.count : 0
   readonly property bool hasDevices: serviceReady && hass.hasDevices
   readonly property var tabs: serviceReady ? hass.tabs : []
+  readonly property var pageTitles: serviceReady ? hass.navigation.titles : []
+  readonly property var pageButtons: serviceReady ? hass.navigation.buttons : []
+  property var returnPositions: []
+  property var pendingScroll: null
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  // The service can replace a page while the panel stays open. A row index
+  // must never carry over to a different device or action on the new page.
+  readonly property string pageKey: serviceReady ? JSON.stringify([
+    hasDevices, hass.viewScope, hass.effectiveTab, hass.subviewTrail, hass.entityIdsForActiveTab(),
+    hass.navigation.links, Object.keys(hass.navigation.blocked)
+  ]) : ""
+  onPageKeyChanged: if (opened) {
+    returnPositions = []
+    cursorActive = false
+    resetTabCursor()
+  }
 
   onOpenedChanged: if (opened) {
     Qt.callLater(tabScroll.reveal)
   } else {
+    if (serviceReady) hass.leaveSubview(true)
+    returnPositions = []
     collapsedPinnedRows = []
     cursorActive = false
     resetTabCursor()
@@ -126,11 +143,73 @@ Panel {
 
   function selectTab(tabId) {
     if (!serviceReady) return
+    const active = cursorActive
+    returnPositions = []
     hass.setActiveTab(tabId)
     resetTabCursor()
+    cursorActive = active
+  }
+
+  function visit(path) {
+    const depth = pageTitles.length
+    const row = currentRow()
+    const flick = listScroller.contentItem
+    const positions = returnPositions
+    // A wheel scroll can leave the keyboard selection outside the viewport.
+    // Restoring that selection would scroll back to an unrelated device.
+    const active = cursorActive && row && row.y >= flick.contentY
+      && row.y + row.height <= flick.contentY + flick.height
+    const position = { page: pageKey, id: row ? row.entityId : "", active: !!active,
+                       y: flick.contentY }
+    if (!serviceReady || !hass.openSubview(path)) return
+    if (pageTitles.length <= depth) { restorePosition(positions); return }
+    const next = positions.slice(0, depth)
+    next[depth] = position
+    returnPositions = next
+  }
+
+  function back() {
+    const positions = returnPositions
+    if (!serviceReady || !hass.leaveSubview(false)) { close(); return }
+    restorePosition(positions)
+  }
+
+  function restorePosition(positions) {
+    const previous = positions[pageTitles.length]
+    returnPositions = positions.slice(0, pageTitles.length)
+    if (!previous || previous.page !== pageKey) return
+    // The first pass may still be missing the subtitle height of new rows.
+    // Retry once those nested layouts have reached the scroll view.
+    pendingScroll = previous
+    Qt.callLater(restoreScroll, true)
+    const index = hass.entityIdsForActiveTab().indexOf(previous.id)
+    if (index >= 0) {
+      cursorIndex = index
+      cursorActive = previous.active
+    }
+  }
+
+  function restoreScroll(retry) {
+    if (!pendingScroll) return
+    rowsColumn.forceLayout()
+    const flick = listScroller.contentItem
+    Util.clampContentY(flick, pendingScroll.y)
+    if (retry && flick.contentY < pendingScroll.y) Qt.callLater(restoreScroll, false)
+    else pendingScroll = null
+  }
+
+  function openLink() {
+    const row = cursorActive && currentRow()
+    const link = row && (row.destination || row.details)
+    if (link) {
+      if (revealCursor()) visit(link.path)
+    } else if (pageButtons.length === 1) visit(pageButtons[0].path)
+    else if (pageButtons.length > 1) pageMenu.open()
   }
 
   function resetTabCursor() {
+    pendingScroll = null
+    pageMenu.close()
     cursorIndex = 0
     expandedControlCursorIndex = -1
     expandedEntityId = ""
@@ -172,6 +251,11 @@ Panel {
     return false
   }
 
+  // A full state refresh may destroy the open selector with its delegate.
+  onExpandedControlPopupOpenChanged: {
+    if (!expandedControlPopupOpen && opened && !pageMenu.popupOpen) keyCatcher.forceActiveFocus()
+  }
+
   function activateCursor() {
     if (!revealCursor()) return
     var item = currentRow()
@@ -193,7 +277,7 @@ Panel {
   function expandCursor() {
     if (!revealCursor()) return
     var item = currentRow()
-    if (!item.expandable) return
+    if (!item.expandable || item.destination) return
     root.toggleRowExpansion(item.rowKind, item.entityId, item.roomDeviceId,
                             item.expanded, item.roomPinned)
   }
@@ -230,8 +314,8 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  IpcHandler {
-    target: "hass"
+  ShellIpc {
+    target: root.ipcTarget
 
     function open(): void { root.open() }
     function close(): void { root.close() }
@@ -333,8 +417,8 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       // An open dropdown owns j/k, arrows, Enter, and Escape.
-      blocked: root.expandedControlPopupOpen
-      onCloseRequested: root.close()
+      blocked: root.expandedControlPopupOpen || pageMenu.popupOpen
+      onCloseRequested: root.back()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onMoveRequested: function(dx, dy) {
         // The first key press only wakes the cursor.
@@ -350,6 +434,7 @@ Panel {
         else if (lower === "e" && root.cursorActive) root.expandCursor()
         else if (lower === "s") root.openSettings("connection")
         else if (lower === "v") root.openSettings("views")
+        else if (lower === "o") root.openLink()
       }
 
       Column {
@@ -381,7 +466,7 @@ Panel {
               PanelActionButton {
                 readonly property var view: root.serviceReady ? root.hass.activeView : null
                 readonly property bool asTabs: !!view && view.layout === "tabs"
-                visible: !!view && view.sections.length > 1
+                visible: !!view && view.sections.length > 1 && !root.pageTitles.length
                 iconText: asTabs ? "󰕲" : "󰓩"  // md-view_list / md-tab
                 tooltipText: strings.t(asTabs ? "views.asSections" : "views.asTabs")
                 foreground: root.dim
@@ -409,7 +494,7 @@ Panel {
         Item {
           id: tabStrip
           width: parent.width
-          visible: root.tabs.length > 1 && root.hasDevices
+          visible: root.tabs.length > 1 && root.hasDevices && !root.pageTitles.length
           implicitHeight: Math.max(tabGroup.implicitHeight, previousTab.height)
           readonly property bool overflow: tabGroup.implicitWidth > width
           readonly property real inset: previousTab.width + Style.spacing.sm
@@ -503,10 +588,70 @@ Panel {
           }
         }
 
+        // A linked page temporarily replaces the tab strip. The return
+        // target is the section the user came from, even in split mode.
+        Item {
+          width: parent.width
+          visible: root.pageTitles.length > 0 && root.hasDevices
+          implicitHeight: Math.max(backButton.height, pageTitle.implicitHeight)
+          PanelActionButton {
+            id: backButton
+            anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+            iconText: Commons.I18n.rightToLeft ? "󰅂" : "󰅁"
+            tooltipText: strings.t("views.back").arg(root.pageTitles.length > 1
+              ? root.pageTitles[root.pageTitles.length - 2]
+              : root.serviceReady && root.hass.currentTab ? root.hass.currentTab.title : "")
+            fontFamily: root.family
+            foreground: root.fg
+            onClicked: root.back()
+          }
+          Text {
+            id: pageTitle
+            anchors { left: backButton.right; leftMargin: Style.spacing.md
+                      right: parent.right; verticalCenter: parent.verticalCenter }
+            textFormat: Text.PlainText
+            text: root.pageTitles[root.pageTitles.length - 1] || ""
+            elide: Text.ElideRight
+            color: root.fg
+            font.family: root.family
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+          }
+        }
+
+        Button {
+          width: parent.width
+          visible: root.hasDevices && root.pageButtons.length === 1
+          text: root.pageButtons.length ? root.pageButtons[0].title : ""
+          iconText: Commons.I18n.rightToLeft ? "󰅁" : "󰅂"
+          bordered: true
+          foreground: root.fg
+          fontFamily: root.family
+          fontSize: Style.font.bodySmall
+          onClicked: if (root.pageButtons.length === 1) root.visit(root.pageButtons[0].path)
+        }
+
+        Dropdown {
+          id: pageMenu
+          width: parent.width
+          visible: root.hasDevices && root.pageButtons.length > 1
+          showLabel: false
+          foreground: root.fg
+          fontFamily: root.family
+          options: root.pageButtons.map(function(link) {
+            return { value: link.path, label: link.title }
+          })
+          Binding on value {
+            value: strings.t("views.openSubviews").arg(Commons.I18n.formatNumber(root.pageButtons.length))
+          }
+          onChanged: function(value) { root.visit(value) }
+          onPopupOpenChanged: if (!popupOpen && root.opened) keyCatcher.forceActiveFocus()
+        }
+
         // With tabs on screen the group already names the section.
         PanelSectionHeader {
           width: parent.width
-          visible: root.tabs.length <= 1 && root.rowCount > 0 && root.hasDevices
+          visible: root.tabs.length <= 1 && !root.pageTitles.length && root.rowCount > 0 && root.hasDevices
           text: "DEVICES"
           foreground: root.fg
           fontFamily: root.family
@@ -594,7 +739,7 @@ Panel {
         Column {
           width: parent.width
           visible: root.serviceReady && root.hass.configured
-            && root.hasDevices && root.rowCount === 0
+            && root.hasDevices && root.rowCount === 0 && !root.pageButtons.length
           spacing: Style.spacing.xl
 
           Text {
@@ -642,7 +787,7 @@ Panel {
                 const pos = point.scenePosition
                 if (!hovered || (pos.x === lastPosition.x && pos.y === lastPosition.y)) return
                 lastPosition = pos
-                if (!listScroller.visible || root.expandedControlPopupOpen
+                if (!listScroller.visible || root.expandedControlPopupOpen || pageMenu.popupOpen
                     || !listScroller.contains(listScroller.mapFromItem(null, pos))) return
                 const local = rowsColumn.mapFromItem(null, pos)
                 const row = rowsColumn.childAt(local.x, local.y) as EntityRow
@@ -658,6 +803,7 @@ Panel {
               model: root.serviceReady ? root.hass.rows : null
               delegate: EntityRow {
                 width: rowsColumn.width
+                onSubviewRequested: function(path) { root.visit(path) }
                 hass: root.hass
                 bar: root.bar
                 fill: root.hoverFill
@@ -671,16 +817,15 @@ Panel {
                   || root.expandedEntityId === entityId
                 expandedControlCursorIndex: root.cursorIndex === index
                   ? root.expandedControlCursorIndex : -1
-                onExpandedControlPopupOpenChanged: {
-                  // A press can open a selector without a preceding hover.
-                  if (expandedControlPopupOpen) {
-                    cursorRequested(climate.activeSelectors.findIndex(function(selector) {
-                      return selector.popupOpen
-                    }))
-                  } else if (root.opened) {
-                    keyCatcher.forceActiveFocus()
-                  }
+                onExpandedControlCountChanged: {
+                  if (index === root.cursorIndex && root.expandedControlCursorIndex >= expandedControlCount)
+                    root.expandedControlCursorIndex = expandedControlCount - 1
                 }
+                // Keep the cursor on the open selector even when another
+                // mode appears or disappears earlier in the same row.
+                readonly property int openControlIndex: climate
+                  ? climate.activeSelectors.findIndex(selector => selector.popupOpen) : -1
+                onOpenControlIndexChanged: if (openControlIndex >= 0) cursorRequested(openControlIndex)
                 onCursorRequested: function(controlIndex) {
                   root.cursorActive = true
                   root.cursorIndex = index
