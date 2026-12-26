@@ -22,7 +22,9 @@ Item {
   property var views: []
   property var view: null
   property string layoutMode: "sections"
-  property var excluded: ({})
+  // Only explicit choices belong to the draft. A reload can temporarily
+  // omit a row without changing the user's choice for that entity.
+  property var choices: Object.create(null)
   property int pending: 0
   property var reloadTarget: null
   property bool autoPick: false
@@ -33,6 +35,16 @@ Item {
   property string notice: ""
   readonly property var existing: view ? saved.find(function(v) { return v.id === picker.view.id }) : null
   readonly property var ids: view ? view.entityIds : []
+  readonly property var excluded: {
+    const skip = Object.create(null)
+    const prior = existing && !managing ? new Set(existing.entityIds) : null
+    ids.forEach(function(id) {
+      const checked = picker.choices[id]
+      if (checked === false || (checked === undefined && prior && !prior.has(id)))
+        skip[id] = true
+    })
+    return skip
+  }
   readonly property var selected: ids.filter(function(id) {
     return !picker.excluded[id] && picker.service.canImportEntity(id, picker.existing)
   })
@@ -47,14 +59,7 @@ Item {
     removal = null
     view = candidate || null
     layoutMode = existing ? existing.layout : "sections"
-    var skip = Object.create(null)
-    if (existing && !managing) {
-      // A refresh should not silently add an entity previously unchecked.
-      ids.forEach(function(id) {
-        if (picker.existing.entityIds.indexOf(id) === -1) skip[id] = true
-      })
-    }
-    excluded = skip
+    choices = Object.create(null)
     preview.positionViewAtBeginning()
     if (view) Qt.callLater(revealChoice)
   }
@@ -72,12 +77,7 @@ Item {
     if (!view) return
     if (reloadTarget && view.id === reloadTarget.id) {
       layoutMode = reloadTarget.layout
-      const skip = Object.assign({}, excluded)
-      reloadTarget.ids.forEach(function(id) {
-        if (picker.reloadTarget.excluded[id]) skip[id] = true
-        else delete skip[id]
-      })
-      excluded = skip
+      choices = reloadTarget.choices
     }
     reloadTarget = null
   }
@@ -105,7 +105,7 @@ Item {
       const dashboard = dashboards[dashboardIndex]
       reloadTarget = dashboard || managing ? {
         urlPath: dashboard ? dashboard.urlPath : null, id: view ? view.id : "",
-        layout: layoutMode, ids: ids, excluded: excluded
+        layout: layoutMode, choices: choices
       } : null
     }
     resetSource()
@@ -161,12 +161,9 @@ Item {
   }
 
   function setChecked(members, checked) {
-    var next = Object.assign({}, excluded)
-    members.forEach(function(id) {
-      if (checked) delete next[id]
-      else next[id] = true
-    })
-    excluded = next
+    const next = Object.assign(Object.create(null), choices)
+    members.forEach(function(id) { next[id] = checked })
+    choices = next
     notice = ""
     removal = null
   }
@@ -181,6 +178,7 @@ Item {
       return
     }
     if (managing) showViews(saved)
+    else choices = Object.create(null)
     notice = "views.success"
   }
 

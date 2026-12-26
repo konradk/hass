@@ -37,6 +37,13 @@ ShellRoot {
     height: 500
   }
 
+  function reloadOverview(views) {
+    picker.reload()
+    picker.receive({ev: "dashboards", requestId: picker.pending,
+                    dashboards: [{urlPath: "", title: "Overview"}]})
+    picker.receive({ev: "dashboard", requestId: picker.pending, urlPath: "", views: views})
+  }
+
   function checkRetry() {
     picker.choose(picker.views[1])
     const draft = picker.view
@@ -48,12 +55,32 @@ ShellRoot {
     picker.reload()
     picker.receive({ev: "dashboards", requestId: picker.pending, dashboards: dashboards})
     picker.receive({ev: "dashboard", requestId: picker.pending, error: "timeout"})
-    picker.reload()
-    picker.receive({ev: "dashboards", requestId: picker.pending, dashboards: dashboards})
-    picker.receive({ev: "dashboard", requestId: picker.pending, urlPath: "",
-                    views: [{path: "other", title: "Other", entityIds: []}, draft]})
+    test.reloadOverview([{path: "other", title: "Other", entityIds: []}, draft])
     test.check(picker.view.id === draft.id && picker.layoutMode === "tabs"
                && picker.excluded[draft.entityIds[1]], "retry keeps the view, layout and exclusions")
+  }
+
+  function checkDraftChanges() {
+    const original = picker.views
+    const view = picker.view
+    const included = picker.ids[1]
+    const skipped = picker.ids[2]
+    picker.setChecked([included], true)
+    picker.setChecked([skipped], false)
+    // Both edited rows disappear from the dashboard, then return after a retry.
+    const added = "light.living_room_lamp"
+    test.reloadOverview([{path: view.path, title: view.title, entityIds: [view.entityIds[0], added]}])
+    test.check(picker.ids.includes(added) && !picker.selected.includes(added),
+               "new dashboard entries require an explicit choice on update")
+    picker.reload()
+    picker.receive({ev: "dashboards", requestId: picker.pending, error: "timeout"})
+    test.reloadOverview(original)
+    test.check(picker.ids.includes(skipped) && !picker.selected.includes(skipped),
+               "temporarily absent exclusion survives a retry")
+    test.check(picker.selected.includes(included), "temporarily absent inclusion survives a retry")
+    picker.choose(picker.view)
+    test.check(picker.selected.includes(skipped) && !picker.selected.includes(included),
+               "reopening the view restores the saved selection")
   }
 
   function checkOfflineSwitch() {
@@ -101,13 +128,21 @@ ShellRoot {
           test.check(!picker.selected.includes(reading)
                      && !hass.importView(picker.view, picker.ids, "sections"),
                      "a missing entity cannot enter a new import")
+          picker.setChecked(picker.ids, true)
+          picker.save()
+          test.check(!hass.activeView.entityIds.includes(reading), "first save omits a missing entity")
           hass.applyStateChanged(state)
+          test.check(!picker.selected.includes(reading), "a returning unsaved entity stays unchecked")
+          picker.save()
+          test.check(!hass.activeView.entityIds.includes(reading), "update cannot add it silently")
+          picker.setChecked([reading], true)
           picker.setChecked([picker.ids[1]], false)
           picker.save()
           test.check(hass.rows.count === 2 && hass.rows.get(0).sectionTitle === "Climate"
                      && hass.rows.get(1).sectionTitle === "Readings", "inline titles")
           test.check(!hass.liveViews.length && JSON.stringify(hass.favorites) === before,
                      "demo and favorites stay separate")
+          test.checkDraftChanges()
           hass.handleEvent(removed)
           test.check(picker.selected.includes(reading), "a saved entity survives a missing state")
           test.check(!hass.importView(picker.views[0], [reading], "sections"),
@@ -154,7 +189,7 @@ ShellRoot {
                      && row.y + row.height <= list.contentY + list.height,
                      "restored choice is visible")
           hass.phase = "connecting"
-          test.check(!picker.view && !Object.keys(picker.excluded).length, "disconnect clears drafts")
+          test.check(!picker.view && !Object.keys(picker.choices).length, "disconnect clears drafts")
           hass.phase = "connected"
           test.step++
         } else {
