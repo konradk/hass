@@ -107,12 +107,18 @@ ShellRoot {
           const lock = panel.currentRow().parent.children[2]
           test.pointer = lock.mapToItem(panel, 80, 18)
           events.mouseMove(lock, 80, 18, 1, Qt.NoButton, Qt.NoModifier)
+          const lamp = lock.parent.children[0]
+          const arrow = test.findControl(lamp, Ui.PanelActionButton)
+          events.mouseMove(arrow, 10, 10, 1, Qt.NoButton, Qt.NoModifier)
+          test.check(panel.currentRow() === lamp, "direct arrow hover left the lock selected")
+          events.mouseMove(lock, 80, 18, 1, Qt.NoButton, Qt.NoModifier)
           test.check(panel.currentRow() === lock, "select lock before wheel scroll")
           events.mouseWheel(lock, 80, 18, Qt.NoButton, Qt.NoModifier, 0, -240, 1)
         } else if (test.step === 19) {
           const lamp = panel.currentRow().parent.children[6]
           if (test.findControl(panel, ScrollView).contentItem.moving) return
-          test.check(lamp.bodyHovered, "wheel should put lamp under stationary pointer")
+          test.check(lamp.containsBodyPoint(panel, test.pointer),
+                     "wheel should put lamp under stationary pointer")
           test.check(panel.cursorIndex === 2, "scrolling alone should preserve selection")
           events.mouseClick(panel, test.pointer.x, test.pointer.y, Qt.LeftButton, Qt.NoModifier, 1)
         } else if (test.step === 20) {
@@ -149,12 +155,14 @@ ShellRoot {
         } else if (test.step === 25) {
           // Park just outside the short tab, where the second row will appear.
           const row = panel.currentRow()
+          test.pointer = row.mapToItem(panel, 80, row.height + 16)
           events.mouseMove(row, 80, row.height + 16, 1, Qt.NoButton, Qt.NoModifier)
           events.keyClick(Qt.Key_Down, Qt.NoModifier, 1)
           events.keyClick(Qt.Key_Right, Qt.NoModifier, 1)
         } else if (test.step === 26) {
           const rows = panel.currentRow().parent.children
-          test.check(rows[1].bodyHovered, "new tab should put the lock under the pointer")
+          test.check(rows[1].containsBodyPoint(panel, test.pointer),
+                     "new tab should put the lock under the pointer")
           test.check(panel.currentRow() === rows[0], "tab switch moved selection to the lock")
           events.keyClick(Qt.Key_Return, Qt.NoModifier, 1)
           test.check(hass.pendingToggles["fan.living_room_ceiling_fan"], "Enter missed the fan")
@@ -168,11 +176,13 @@ ShellRoot {
         } else if (test.step === 27) {
           panel.expandCursor()
         } else if (test.step === 28) {
-          const selector = panel.currentRow().climate.activeSelectors[0]
-          events.mouseMove(selector, 30, selector.height - 8, 1, Qt.NoButton, Qt.NoModifier)
+          const selector = panel.currentRow().climate.activeSelectors[1]
           events.mouseClick(selector, 30, selector.height - 8, Qt.LeftButton, Qt.NoModifier, 1)
           test.check(selector.popupOpen, "selector should own keyboard focus")
+          test.check(panel.expandedControlCursorIndex === 1, "direct click lost selector index")
           events.keyClick(Qt.Key_Escape, Qt.NoModifier, 1)
+          events.keyClick(Qt.Key_Up, Qt.NoModifier, 1)
+          test.check(panel.expandedControlCursorIndex === 0, "Escape did not restore navigation")
           const devices = test.findControl(panel, Ui.Button, "Devices")
           events.mouseClick(devices, 10, 10, Qt.LeftButton, Qt.NoModifier, 1)
         } else {

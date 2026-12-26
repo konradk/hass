@@ -642,13 +642,13 @@ Panel {
                 const pos = point.scenePosition
                 if (!hovered || (pos.x === lastPosition.x && pos.y === lastPosition.y)) return
                 lastPosition = pos
-                if (!listScroller.visible || !listScroller.contains(listScroller.mapFromItem(null, pos))) return
+                if (!listScroller.visible || root.expandedControlPopupOpen
+                    || !listScroller.contains(listScroller.mapFromItem(null, pos))) return
                 const local = rowsColumn.mapFromItem(null, pos)
                 const row = rowsColumn.childAt(local.x, local.y) as EntityRow
-                if (!row) return
+                if (!row || !row.containsBodyPoint(rowsColumn, local)) return
                 const control = row.climate
                   ? row.climate.hoveredSelectorIndex(rowsColumn, local) : -1
-                if (!row.bodyHovered && control < 0) return
                 row.cursorRequested(control)
               }
             }
@@ -671,6 +671,16 @@ Panel {
                   || root.expandedEntityId === entityId
                 expandedControlCursorIndex: root.cursorIndex === index
                   ? root.expandedControlCursorIndex : -1
+                onExpandedControlPopupOpenChanged: {
+                  // A press can open a selector without a preceding hover.
+                  if (expandedControlPopupOpen) {
+                    cursorRequested(climate.activeSelectors.findIndex(function(selector) {
+                      return selector.popupOpen
+                    }))
+                  } else if (root.opened) {
+                    keyCatcher.forceActiveFocus()
+                  }
+                }
                 onCursorRequested: function(controlIndex) {
                   root.cursorActive = true
                   root.cursorIndex = index
