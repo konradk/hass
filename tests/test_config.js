@@ -155,6 +155,26 @@ eq("changing one server's layout keeps the other server's views",
      .views.map(v => v.layout), ["tabs", "sections"]);
 eq("a server-supplied origin is never trusted",
    Config.viewPatch([], { ...view, origin: originB }, false, originA).views[0].origin, originA);
+const fullHouse = Array.from({length: Config.MAX_VIEWS}, (_, i) =>
+  ({ ...firstHouse.views[0], path: "room-" + i, id: "view:wall-panel:room-" + i }));
+eq("a full server refuses a new view", Config.viewPatch(fullHouse, view, false, originA), null);
+eq("an existing view can still be updated at capacity",
+   Config.viewPatch(fullHouse, { ...fullHouse[0], title: "Edited" }, false, originA)
+     .views[0].title, "Edited");
+const otherHouse = Config.viewPatch(fullHouse, view, false, originB);
+eq("a full server leaves room for a different server",
+   otherHouse?.views.length, Config.MAX_VIEWS + 1);
+const excess = [...fullHouse, firstHouse.views[0], secondHouse.views[1]];
+eq("a reload caps each server separately without dropping later servers",
+   Config.parse(Config.serialize({ views: excess }), []).config.views.map(v => v.origin),
+   [...fullHouse.map(() => originA), originB]);
+eq("unscoped legacy views share the current server's quota",
+   Config.parse(Config.serialize({ baseUrl: originA, views: [view, ...excess] }),
+                [], url => url).config.views.filter(v => v.origin === originA).map(v => v.path),
+   [view.path, ...fullHouse.slice(0, -1).map(v => v.path)]);
+eq("demo storage always has a single quota",
+   Config.parse(Config.serialize({ demoViews: excess }), []).config.demoViews.length,
+   Config.MAX_VIEWS);
 eq("empty updates cannot erase a tab", Config.viewPatch(stored.views, { ...view, entityIds: [] }, false), null);
 eq("demo writes are isolated", Config.viewPatch([], view, true).views, undefined);
 eq("oversized views cannot exceed the panel limit", Config.viewPatch([], {

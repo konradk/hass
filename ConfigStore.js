@@ -92,22 +92,30 @@ function dashboardViews(urlPath, value) {
   return out
 }
 
-function savedViews(value) {
+function savedViews(value, demo, legacyOrigin) {
   if (!Array.isArray(value)) return []
   var out = []
   var seen = Object.create(null)
-  for (var i = 0; i < Math.min(value.length, MAX_VIEWS); i++) {
-    var view = value[i] && normalizedView(value[i].urlPath, value[i])
+  var counts = Object.create(null)
+  for (var i = 0; i < value.length; i++) {
+    var entry = value[i]
+    if (!entry) continue
+    // Older imports had no origin. Assign it before deduplication and
+    // counting so they share the current server's slots.
+    var origin = demo ? undefined : entry.origin
+    if (!demo && origin === undefined && legacyOrigin) origin = legacyOrigin
+    if (origin !== undefined && (typeof origin !== "string"
+        || !/^https?:\/\/[a-z0-9._:\[\]-]{1,512}$/.test(origin))) continue
+    var scope = origin || ""
+    if (counts[scope] >= MAX_VIEWS) continue
+    var view = normalizedView(entry.urlPath, entry)
     if (!view || !view.entityIds.length || view.entityIds.length > MAX_VIEW_ITEMS) continue
-    var origin = value[i].origin
-    if (origin !== undefined) {
-      if (typeof origin !== "string" || !/^https?:\/\/[a-z0-9._:\[\]-]{1,512}$/.test(origin)) continue
-      view.origin = origin
-    }
-    var key = (origin || "") + "|" + view.id
+    var key = scope + "|" + view.id
     if (seen[key]) continue
+    if (origin) view.origin = origin
     out.push(view)
     seen[key] = true
+    counts[scope] = (counts[scope] || 0) + 1
   }
   return out
 }
@@ -121,8 +129,11 @@ function viewPatch(current, value, demo, origin) {
     return v.id === view.id && v.origin === view.origin
   })
   if (index >= 0) next[index] = view
-  else if (next.length < MAX_VIEWS) next.push(view)
-  else return null
+  else {
+    var used = next.filter(function(v) { return v.origin === view.origin }).length
+    if (used >= MAX_VIEWS) return null
+    next.push(view)
+  }
   return demo ? { demoViews: next, selectedTab: view.id }
               : { views: next, selectedTab: view.id }
 }
@@ -219,7 +230,7 @@ function plainMap(value) {
   return out
 }
 
-function parse(text, demoDefaults) {
+function parse(text, demoDefaults, normalizeOrigin) {
   var raw = {}
   var error = ""
   try {
@@ -233,6 +244,7 @@ function parse(text, demoDefaults) {
     error = "config.json is not valid JSON"
   }
 
+  var baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl : ""
   var favorites = stringList(raw.favorites, [])
   var demoFavorites = stringList(raw.demoFavorites,
                                  Array.isArray(demoDefaults) ? demoDefaults : [])
@@ -242,7 +254,7 @@ function parse(text, demoDefaults) {
   return {
     error: error,
     config: {
-      baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : "",
+      baseUrl: baseUrl,
       // Optional. An alternate address for the same Home Assistant instance
       // — a LAN address, say — tried first, but only on trustedNetwork. It
       // shares baseUrl's credential; it is never a separate keyring origin.
@@ -261,8 +273,8 @@ function parse(text, demoDefaults) {
       panelOrder: normalizedPanelOrder(raw.panelOrder, favorites, roomReadings),
       demoPanelOrder: normalizedPanelOrder(
         raw.demoPanelOrder, demoFavorites, demoRoomReadings),
-      views: savedViews(raw.views),
-      demoViews: savedViews(raw.demoViews),
+      views: savedViews(raw.views, false, normalizeOrigin && normalizeOrigin(baseUrl)),
+      demoViews: savedViews(raw.demoViews, true),
       groupByArea: raw.groupByArea === true,
       showEntityIcons: raw.showEntityIcons !== false,
       showPanelPinOnHover: raw.showPanelPinOnHover === true,

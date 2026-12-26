@@ -40,7 +40,7 @@
   "views.missing": "Missing from Home Assistant",
   "views.limit": "Select at most %1 entities per view.",
   "views.full": "You can save up to %1 views. Remove one to import another.",
-  "views.failed": "Could not save this view. Reload and check the selection.",
+  "views.failed": "Could not save this view. Check write permissions and try again.",
   "views.subview": "Subview",
   "views.count": { "one": "%1 entity", "other": "%1 entities" }
 }

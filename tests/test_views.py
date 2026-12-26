@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
 """Optional Omarchy test of the real picker, service and demo protocol."""
 
-import os
-from pathlib import Path
-import shutil
-import subprocess
-import tempfile
-
-ROOT = Path(__file__).resolve().parents[1]
-OMARCHY = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"))
+from qml_demo import run_demo
 
 QML = """
 import QtQuick
@@ -56,15 +49,34 @@ ShellRoot {
           const before = JSON.stringify(hass.favorites)
           picker.choose(picker.views[1])
           test.check(picker.view.sections.length === 2, "demo sections")
+          const reading = picker.ids[2]
+          const state = hass.states[reading]
+          const removed = JSON.stringify({ev: "removed", generation: hass.connectionGeneration,
+                                          entity_id: reading})
+          hass.handleEvent(removed)
+          test.check(!picker.selected.includes(reading)
+                     && !hass.importView(picker.view, picker.ids, "sections"),
+                     "a missing entity cannot enter a new import")
+          hass.applyStateChanged(state)
           picker.setChecked([picker.ids[1]], false)
           picker.save()
           test.check(hass.rows.count === 2 && hass.rows.get(0).sectionTitle === "Climate"
                      && hass.rows.get(1).sectionTitle === "Readings", "inline titles")
           test.check(!hass.liveViews.length && JSON.stringify(hass.favorites) === before,
                      "demo and favorites stay separate")
+          hass.handleEvent(removed)
+          test.check(picker.selected.includes(reading), "a saved entity survives a missing state")
+          test.check(!hass.importView(picker.views[0], [reading], "sections"),
+                     "only the same view may keep a missing entity")
+          picker.setChecked([reading], false)
+          test.check(!picker.selected.includes(reading), "explicit exclusion still wins")
+          picker.setChecked([reading], true)
           picker.layoutMode = "tabs"
           picker.save()
           test.check(hass.tabs.length === 3 && hass.rows.count === 1, "update and split")
+          hass.applyStateChanged(state)
+          picker.choose(picker.views[1])
+          test.check(picker.selected.includes(reading), "a returning entity stays checked")
           hass.setActiveTab(hass.tabs[2].id)
           test.check(hass.rows.get(0).entityId === "sensor.kitchen_temperature"
                      && hass.rows.get(0).sectionTitle === "", "second section tab")
@@ -128,36 +140,7 @@ ShellRoot {
 
 
 def main():
-    if not shutil.which("quickshell") or not (OMARCHY / "shell/Ui").is_dir():
-        print("Skipped: Omarchy and Quickshell are required")
-        return
-    with tempfile.TemporaryDirectory() as work:
-        home = Path(work)
-        config = home / ".config/omarchy"
-        plugin = config / "plugins/hass"
-        plugin.mkdir(parents=True)
-        for folder in ("bin", "vendor", "i18n"):
-            shutil.copytree(ROOT / folder, plugin / folder)
-        for filename in ["ViewImport.qml", "Service.qml", "BridgeController.qml",
-                         "CredentialManager.qml", *ROOT.glob("*.js")]:
-            shutil.copy(ROOT / filename, plugin)
-        (config / "hass").mkdir()
-        (config / "hass/config.json").write_text('{"demoMode":true}')
-        (home / "plugin").symlink_to(plugin)
-        for folder in ("Commons", "Ui"):
-            (home / folder).symlink_to(OMARCHY / "shell" / folder)
-        (home / "shell.qml").write_text(QML)
-        env = {
-            "PATH": os.environ["PATH"], "HOME": work, "OMARCHY_PATH": str(OMARCHY),
-            "XDG_RUNTIME_DIR": work, "QT_QPA_PLATFORM": "offscreen",
-            "QT_QUICK_BACKEND": "software", "PYTHONDONTWRITEBYTECODE": "1",
-            "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + work + "/bus",
-        }
-        run = subprocess.run(["quickshell", "-p", work, "--no-color"], env=env,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, timeout=15)
-        if run.returncode or "VIEW_TEST_OK" not in run.stdout or "VIEW_TEST_FAIL" in run.stdout:
-            raise SystemExit(run.stdout)
+    if run_demo(QML, "VIEW_TEST") is not None:
         print("View import, refresh, layout and removal passed")
 
 

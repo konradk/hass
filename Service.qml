@@ -105,6 +105,7 @@ QtObject {
   // ------------------------------------------------------------ config
 
   property bool configWriteFailed: false
+  property bool resettingConfigCache: false
   property FileView configFile: FileView {
     path: root.configPath
     watchChanges: true
@@ -112,8 +113,8 @@ QtObject {
     atomicWrites: true
     onSaved: root.configWriteFailed = false
     onSaveFailed: root.configWriteFailed = true
-    onLoaded: root.applyConfig(text())
-    onLoadFailed: root.applyConfig("")
+    onLoaded: if (!root.resettingConfigCache) root.applyConfig(text())
+    onLoadFailed: if (!root.resettingConfigCache) root.applyConfig("")
     onFileChanged: reload()
   }
 
@@ -142,13 +143,30 @@ QtObject {
     }
   }
 
-  function saveConfig(patch) {
+  function saveConfig(patch, confirmWrite) {
     var config = ConfigStore.merge(root.currentConfig(), patch)
     var text = ConfigStore.serialize(config)
 
+    // FileView caches even a failed setText and skips identical writes.
+    // Refresh only its cache before retrying. An unreadable file during
+    // recovery must not reset the running connection or its settings.
+    if (confirmWrite && root.configWriteFailed) {
+      root.resettingConfigCache = true
+      configFile.reload()
+      configFile.waitForJob()
+      root.resettingConfigCache = false
+      root.configWriteFailed = false
+    }
     configFile.setText(text)
+    // View edits must not enter currentConfig until the write succeeds.
+    // Keep frequent writes (favorites, tab selection) asynchronous.
+    if (confirmWrite) {
+      configFile.waitForJob()
+      if (root.configWriteFailed) return false
+    }
     // FileView does not re-emit onLoaded for its own write.
     root.applyConfig(text)
+    return true
   }
 
   function setGroupByArea(enabled) {
@@ -223,33 +241,41 @@ QtObject {
 
   // Imported tabs are independent snapshots. A re-import changes just the
   // tab for this source, never the order, pins or contents of Favorites.
+  function canImportEntity(id, savedView) {
+    // Keep an existing selection while an integration is restarting. New
+    // entities must still be present in the current server's state snapshot.
+    return !!root.states[id] || (!!savedView && savedView.entityIds.indexOf(id) !== -1)
+  }
+
   function importView(view, ids, layout) {
     if (!root.connected || !view || !Array.isArray(ids)) return false
+    var saved = root.importedViews.find(function(v) {
+      return v.urlPath === view.urlPath && v.path === view.path
+    })
+    if (!ids.every(function(id) { return root.canImportEntity(id, saved) })) return false
     var patch = ConfigStore.viewPatch(root.storedViews, {
       urlPath: view.urlPath, path: view.path, title: view.title,
       layout: layout, sections: view.sections, entityIds: ids
     }, root.demoMode, root.currentOrigin())
-    if (!patch || !ids.every(function(id) { return !!root.states[id] })) return false
-    root.saveConfig(patch)
-    return true
+    return !!patch && root.saveConfig(patch, true)
   }
 
   function setViewLayout(id, layout) {
     var view = root.importedViews.find(function(v) { return v.id === id })
-    if (!view || view.layout === layout) return
+    if (!view || view.layout === layout) return false
     var patch = ConfigStore.viewPatch(root.storedViews,
       Object.assign({}, view, { layout: layout }), root.demoMode, root.currentOrigin())
-    if (patch) root.saveConfig(patch)
+    return !!patch && root.saveConfig(patch, true)
   }
 
   function removeView(id) {
     var next = root.storedViews.filter(function(view) {
       return view.id !== id || (!root.demoMode && view.origin !== root.currentOrigin())
     })
-    if (next.length === root.storedViews.length) return
+    if (next.length === root.storedViews.length) return false
     var patch = root.demoMode ? { demoViews: next } : { views: next }
     if (root.activeView && root.activeView.id === id) patch.selectedTab = "favorites"
-    root.saveConfig(patch)
+    return root.saveConfig(patch, true)
   }
 
   function toggleRoomReading(deviceId) {
@@ -445,7 +471,7 @@ QtObject {
       return
     }
     root.appliedConfigText = text
-    var parsed = ConfigStore.parse(text, Model.DEMO_DEFAULT_FAVORITES)
+    var parsed = ConfigStore.parse(text, Model.DEMO_DEFAULT_FAVORITES, Connection.normalizeOrigin)
     var config = parsed.config
     if (parsed.error) root.lastError = parsed.error
 
@@ -455,10 +481,7 @@ QtObject {
     root.trustedNetwork = config.trustedNetwork
     root.liveFavorites = config.favorites
     root.demoFavorites = config.demoFavorites
-    root.liveViews = config.views.map(function(view) {
-      if (!view.origin) view.origin = root.currentOrigin()
-      return view
-    })
+    root.liveViews = config.views
     root.demoViews = config.demoViews
     root.liveRoomReadings = config.roomReadings
     root.demoRoomReadings = config.demoRoomReadings

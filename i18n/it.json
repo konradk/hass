@@ -40,7 +40,7 @@
   "views.missing": "Assente da Home Assistant",
   "views.limit": "Seleziona al massimo %1 entità per vista.",
   "views.full": "Puoi salvare fino a %1 viste. Rimuovine una prima di importarne un’altra.",
-  "views.failed": "Salvataggio non riuscito. Ricarica e verifica la selezione.",
+  "views.failed": "Salvataggio non riuscito. Controlla i permessi di scrittura e riprova.",
   "views.subview": "Sottovista",
   "views.count": { "one": "%1 entità", "other": "%1 entità" }
 }

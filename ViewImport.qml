@@ -32,10 +32,10 @@ Item {
   readonly property var existing: view ? saved.find(function(v) { return v.id === picker.view.id }) : null
   readonly property var ids: view ? view.entityIds : []
   readonly property var selected: ids.filter(function(id) {
-    return !picker.excluded[id] && !!picker.service.states[id]
+    return !picker.excluded[id] && picker.service.canImportEntity(id, picker.existing)
   })
   readonly property bool tooMany: selected.length > ConfigStore.MAX_VIEW_ITEMS
-  readonly property bool full: !existing && service.storedViews.length >= ConfigStore.MAX_VIEWS
+  readonly property bool full: !existing && saved.length >= ConfigStore.MAX_VIEWS
   readonly property bool canSave: managing
     ? !!existing && layoutMode !== existing.layout
     : service.connected && selected.length > 0 && !tooMany && !full
@@ -165,20 +165,24 @@ Item {
   function save() {
     if (!canSave) return
     confirming = false
-    if (managing) {
-      service.setViewLayout(view.id, layoutMode)
-      showViews(saved)
-    } else if (!service.importView(view, selected, layoutMode)) {
+    const success = managing ? service.setViewLayout(view.id, layoutMode)
+                             : service.importView(view, selected, layoutMode)
+    if (!success) {
       notice = "views.failed"
       return
     }
+    if (managing) showViews(saved)
     notice = "views.success"
   }
 
   function remove() {
     if (!existing) return
     if (!confirming) { confirming = true; return }
-    service.removeView(view.id)
+    confirming = false
+    if (!service.removeView(view.id)) {
+      notice = "views.failed"
+      return
+    }
     if (managing && !saved.length) { reload(); return }
     if (managing) showViews(saved)
     else choose(view)
@@ -406,7 +410,8 @@ Item {
           required property var modelData
           readonly property string entityId: modelData.entityId
           readonly property bool available: !!picker.service.states[entityId]
-          readonly property bool checked: available && !picker.excluded[entityId]
+          readonly property bool selectable: picker.service.canImportEntity(entityId, picker.existing)
+          readonly property bool checked: selectable && !picker.excluded[entityId]
           width: preview.width
           Item {
             visible: entry.modelData.heading !== ""
@@ -424,7 +429,7 @@ Item {
               anchors { right: parent.right; verticalCenter: parent.verticalCenter }
               visible: !picker.managing && picker.view && picker.view.sections.length > 1
               readonly property bool anySkipped: entry.modelData.members.some(function(id) {
-                return !!picker.excluded[id] && !!picker.service.states[id]
+                return !!picker.excluded[id] && picker.service.canImportEntity(id, picker.existing)
               })
               text: picker.catalog.t(anySkipped ? "views.addSection" : "views.skipSection")
               fontFamily: picker.family
@@ -437,7 +442,7 @@ Item {
             width: parent.width
             implicitHeight: description.implicitHeight + Style.spacing.md * 2
             hasCursor: rowHover.hovered && enabled
-            enabled: entry.available && !picker.managing
+            enabled: entry.selectable && !picker.managing
             opacity: entry.available ? 1 : 0.65
             HoverHandler { id: rowHover }
             LabelText {
