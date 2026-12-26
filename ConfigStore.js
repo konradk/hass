@@ -17,6 +17,21 @@ function dashboardPath(value) {
   return typeof value === "string" && /^[A-Za-z0-9_-]{0,255}$/.test(value)
 }
 
+// The bridge reserves ~p~ for explicit paths that could otherwise claim
+// an older key, and ~d~N~ for the Nth occurrence of one source path.
+function viewPath(value) {
+  if (typeof value !== "string") return false
+  var duplicate = /^~d~([1-9][0-9]{0,2})~/.exec(value)
+  if (duplicate) {
+    var occurrence = Number(duplicate[1])
+    if (occurrence < 2 || occurrence > 128) return false
+    value = value.slice(duplicate[0].length)
+  } else if (value.indexOf("~p~") === 0) {
+    value = value.slice(3)
+  }
+  return /^[A-Za-z0-9_.-]{1,255}$/.test(value) && value !== "." && value !== ".."
+}
+
 function plainTitle(value) {
   if (typeof value !== "string") return ""
   return value.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, " ").trim()
@@ -38,8 +53,7 @@ function dashboardList(value) {
 // Rebuild the identity and whitelist the fields at both boundaries. Only
 // dashboard path + view path identify the source, so renaming keeps its slot.
 function normalizedView(urlPath, value) {
-  if (!dashboardPath(urlPath) || !value || typeof value.path !== "string"
-      || !/^[A-Za-z0-9_.-]{1,255}$/.test(value.path)
+  if (!dashboardPath(urlPath) || !value || !viewPath(value.path)
       || !Array.isArray(value.entityIds) || value.entityIds.length > 4096) return null
   var title = plainTitle(value.title)
   if (!title) return null

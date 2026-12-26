@@ -298,29 +298,31 @@ def section_title(section, index, token):
 
 
 def dashboard_view_paths(source, token):
-    # Reserve the first occurrence of every explicit path before assigning
-    # positional fallbacks or suffixes. These paths identify saved imports.
+    # These are persistent import keys. Only count occurrences of the same
+    # source path so that adding an unrelated view cannot change an old key.
     paths = []
-    owners = {}
+    occurrences = {}
     for index, view in enumerate(source):
         if not isinstance(view, dict):
             raise ValueError
         path = view.get("path")
         if (not isinstance(path, str) or len(path) > 255 or (token and token in path)
                 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", path) or path in (".", "..")):
-            path = str(index)
-        else:
-            owners.setdefault(path, index)
-        paths.append(path)
+            paths.append(str(index))
+            continue
 
-    for index, base in enumerate(paths):
-        path = base
-        suffix = 2
-        while path in owners and owners[path] != index:
-            path = base[:251] + "-" + str(suffix)
-            suffix += 1
-        owners[path] = index
-        paths[index] = path
+        # A literal path cannot contain '~'. Keep positional keys and ordinary
+        # paths unchanged. Reserve old ambiguous suffixes (e.g. room-2) so
+        # neither a new explicit path nor a duplicate can claim a legacy tab.
+        occurrences[path] = count = occurrences.get(path, 0) + 1
+        base, _, suffix = path.rpartition("-")
+        if count > 1:
+            paths.append(f"~d~{count}~{path}")
+        elif path.isdecimal() or (base and suffix.isdecimal()
+                                  and not suffix.startswith("0") and 2 <= int(suffix) <= 128):
+            paths.append("~p~" + path)
+        else:
+            paths.append(path)
     return paths
 
 

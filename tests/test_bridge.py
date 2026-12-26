@@ -220,7 +220,7 @@ def test_read_only_dashboard_import():
                                {"title": "Section 3", "entityIds": []}]}
               and views[1] == {"title": "<b>Sala</b>", "path": "1", "subview": True,
                                "entityIds": ["light.test"]}
-              and views[3]["path"] == "cucina-2", views)
+              and views[3]["path"] == "~d~2~cucina", views)
         check("only explicit IDs in Markdown templates, without rendering Jinja",
               len(views) == 5 and views[4]["entityIds"] == [
                   "sensor.aa", "sensor.bb", "sensor.cc", "sensor.dd",
@@ -256,8 +256,7 @@ def test_dashboard_rows_and_paths():
                 {"type": "conditional", "conditions": conditions, "row": "switch.desk"},
                 {"type": "conditional", "conditions": conditions, "row": "light.*"},
                 {"type": "custom:other", "row": "sensor.unrelated"}]}]},
-            {"path": "0"}, {"path": "0-2"},
-            {"path": "room"}, {"path": "room"}, {"path": "room-2"},
+            {"title": "A", "path": "room"}, {"title": "B", "path": "room"},
         ]}
         bridge.send({"op": "config", "url": server.url, "token": "test-auth", "generation": 7})
         bridge.wait_for(lambda e: e.get("phase") == "connected")
@@ -266,11 +265,24 @@ def test_dashboard_rows_and_paths():
         views = reply.get("views", [])
         check("conditional rows import explicit entities and skip predicates",
               views and views[0]["entityIds"] == ["light.office", "switch.desk"], views)
-        paths = [view["path"] for view in views]
-        check("positional fallbacks preserve later explicit paths",
-              paths[:3] == ["0-3", "0", "0-2"], paths)
-        check("duplicate suffixes preserve later explicit paths",
-              paths[3:] == ["room", "room-3", "room-2"], paths)
+        # A later edit must not give an existing import to a new view.
+        original = [view["path"] for view in views]
+        long_path = "x" * 255
+        server.dashboard_configs[None]["views"].extend([
+            {"title": "C", "path": "room-2"}, {"path": "0"}, {"path": "0-2"},
+            {"path": long_path}, {"path": long_path},
+            {"path": "~d~2~room"}, {"path": "~p~0"}, {"path": long_path + "x"},
+        ])
+        bridge.send({"op": "dashboard", "generation": 7, "requestId": 2, "urlPath": ""})
+        updated = bridge.wait_for(lambda e: e.get("requestId") == 2, budget=3) or {}
+        paths = [view["path"] for view in updated.get("views", [])]
+        check("new explicit paths cannot take over a positional or duplicate import",
+              original == paths[:3] == ["0", "room", "~d~2~room"]
+              and paths[3:6] == ["~p~room-2", "~p~0", "~p~0-2"], (original, paths))
+        check("duplicate keys retain the complete source path",
+              paths[6:8] == [long_path, "~d~2~" + long_path], paths)
+        check("invalid source paths cannot impersonate reserved identities",
+              paths[8:] == ["8", "9", "10"], paths)
     finally:
         bridge.stop()
         server.stop()

@@ -141,6 +141,30 @@ const second = Config.viewPatch(stored.views, { ...view, urlPath: "" }, false);
 const edited = Config.viewPatch(second.views, { ...view, title: "New", entityIds: ["switch.a"] }, false);
 eq("update in place preserves other tabs",
    edited.views.map(v => [v.title, v.entityIds]), [["New", ["switch.a"]], ["Home", view.entityIds]]);
+const legacy = Config.savedViews([
+  { ...view, title: "Position", path: "0" },
+  { ...view, title: "Legacy", path: "room-2" }
+], true);
+const imports = Config.dashboardViews(view.urlPath, [
+  { ...view, title: "B", path: "~d~2~room" },
+  { ...view, title: "C", path: "~p~room-2" },
+  { ...view, title: "Explicit zero", path: "~p~0" },
+  { ...view, title: "Updated B", path: "~d~2~room" }
+]);
+let snapshots = legacy;
+for (const item of imports) snapshots = Config.viewPatch(snapshots, item, true).demoViews;
+const reopened = Config.parse(Config.serialize({ demoViews: snapshots }), []).config.demoViews;
+eq("updating a duplicate preserves explicit, positional and ambiguous legacy imports",
+   reopened.map(v => [v.path, v.title]), [
+     ["0", "Position"], ["room-2", "Legacy"], ["~d~2~room", "Updated B"],
+     ["~p~room-2", "C"], ["~p~0", "Explicit zero"]
+   ]);
+const longPath = "x".repeat(255);
+eq("only validated internal prefixes extend the view path length limit",
+   Config.dashboardViews("", [
+     "~d~128~" + longPath, longPath + "x", "~d~2~" + longPath + "x", "~d~129~x",
+     "~d~1~x", "~d~02~x", "~p~", "~p~a:b", "~d~2~~p~0", "~unknown~x"
+   ].map(path => ({ ...view, path }))).map(v => v.path), ["~d~128~" + longPath]);
 const originA = "https://first.example:443";
 const originB = "https://second.example:443";
 const firstHouse = Config.viewPatch([], view, false, originA);
