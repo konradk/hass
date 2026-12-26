@@ -17,10 +17,14 @@ function dashboardPath(value) {
   return typeof value === "string" && /^[A-Za-z0-9_-]{0,255}$/.test(value)
 }
 
-// The bridge reserves ~p~ for explicit paths that could otherwise claim
-// an older key, and ~d~N~ for the Nth occurrence of one source path.
+// The bridge reserves ~i~ for positions, ~p~ for ambiguous explicit paths
+// and ~d~N~ for the Nth occurrence of one source path.
 function viewPath(value) {
   if (typeof value !== "string") return false
+  if (value.indexOf("~i~") === 0) {
+    var index = value.slice(3)
+    return /^(0|[1-9][0-9]{0,2})$/.test(index) && Number(index) < 128
+  }
   var duplicate = /^~d~([1-9][0-9]{0,2})~/.exec(value)
   if (duplicate) {
     var occurrence = Number(duplicate[1])

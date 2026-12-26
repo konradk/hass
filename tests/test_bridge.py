@@ -218,7 +218,7 @@ def test_read_only_dashboard_import():
                   "sections": [{"title": "Cottura", "entityIds": section_ids},
                                {"title": "Parete", "entityIds": ["switch.oven"]},
                                {"title": "Section 3", "entityIds": []}]}
-              and views[1] == {"title": "<b>Sala</b>", "path": "1", "subview": True,
+              and views[1] == {"title": "<b>Sala</b>", "path": "~i~1", "subview": True,
                                "entityIds": ["light.test"]}
               and views[3]["path"] == "~d~2~cucina", views)
         check("only explicit IDs in Markdown templates, without rendering Jinja",
@@ -272,17 +272,18 @@ def test_dashboard_rows_and_paths():
             {"title": "C", "path": "room-2"}, {"path": "0"}, {"path": "0-2"},
             {"path": long_path}, {"path": long_path},
             {"path": "~d~2~room"}, {"path": "~p~0"}, {"path": long_path + "x"},
+            {"path": "~i~0"},
         ])
         bridge.send({"op": "dashboard", "generation": 7, "requestId": 2, "urlPath": ""})
         updated = bridge.wait_for(lambda e: e.get("requestId") == 2, budget=3) or {}
         paths = [view["path"] for view in updated.get("views", [])]
         check("new explicit paths cannot take over a positional or duplicate import",
-              original == paths[:3] == ["0", "room", "~d~2~room"]
+              original == paths[:3] == ["~i~0", "room", "~d~2~room"]
               and paths[3:6] == ["~p~room-2", "~p~0", "~p~0-2"], (original, paths))
         check("duplicate keys retain the complete source path",
               paths[6:8] == [long_path, "~d~2~" + long_path], paths)
         check("invalid source paths cannot impersonate reserved identities",
-              paths[8:] == ["8", "9", "10"], paths)
+              paths[8:] == ["~i~8", "~i~9", "~i~10", "~i~11"], paths)
     finally:
         bridge.stop()
         server.stop()

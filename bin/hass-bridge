@@ -308,12 +308,12 @@ def dashboard_view_paths(source, token):
         path = view.get("path")
         if (not isinstance(path, str) or len(path) > 255 or (token and token in path)
                 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", path) or path in (".", "..")):
-            paths.append(str(index))
+            paths.append(f"~i~{index}")
             continue
 
-        # A literal path cannot contain '~'. Keep positional keys and ordinary
-        # paths unchanged. Reserve old ambiguous suffixes (e.g. room-2) so
-        # neither a new explicit path nor a duplicate can claim a legacy tab.
+        # A literal path cannot contain '~'. Old numeric IDs could be explicit
+        # paths or positions, and room-2 could be a duplicate or a literal.
+        # Neither kind of import should take over an ambiguous legacy tab.
         occurrences[path] = count = occurrences.get(path, 0) + 1
         base, _, suffix = path.rpartition("-")
         if count > 1:
