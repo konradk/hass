@@ -37,6 +37,7 @@ CursorSurface {
   property bool reserveExpandSlot: false
 
   signal expandToggled()
+  signal cursorRequested(int controlIndex)
   readonly property bool bodyHovered: rowMouse.containsMouse
   readonly property ClimateControls climate: expansion.item as ClimateControls
 
@@ -295,6 +296,20 @@ CursorSurface {
         case "cover": return coverControls
         default: return null
         }
+      }
+    }
+  }
+
+  // Wheel scrolling can put a different device under a stationary mouse.
+  // Observe presses above the controls without taking their clicks or drags.
+  Item {
+    id: pressTarget
+    anchors.fill: rowMouse
+    PointHandler {
+      acceptedButtons: Qt.LeftButton
+      onActiveChanged: if (active) {
+        row.cursorRequested(row.climate
+          ? row.climate.hoveredSelectorIndex(pressTarget, point.position) : -1)
       }
     }
   }

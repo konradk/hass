@@ -629,8 +629,8 @@ Panel {
             onImplicitHeightChanged: if (root.cursorActive) Qt.callLater(root.revealCursor)
 
             // Scrolling can move a different device or climate selector under
-            // a stationary mouse. Only real pointer movement takes the cursor
-            // back from the keyboard, even within the same hovered row.
+            // a stationary mouse. Only real movement or an explicit press
+            // takes the cursor back from the keyboard.
             HoverHandler {
               property point lastPosition: Qt.point(-1, -1)
               onPointChanged: {
@@ -642,9 +642,7 @@ Panel {
                 const control = row.climate
                   ? row.climate.hoveredSelectorIndex(rowsColumn, point.position) : -1
                 if (!row.bodyHovered && control < 0) return
-                root.cursorActive = true
-                root.cursorIndex = row.index
-                root.expandedControlCursorIndex = control
+                row.cursorRequested(control)
               }
             }
 
@@ -666,6 +664,11 @@ Panel {
                   || root.expandedEntityId === entityId
                 expandedControlCursorIndex: root.cursorIndex === index
                   ? root.expandedControlCursorIndex : -1
+                onCursorRequested: function(controlIndex) {
+                  root.cursorActive = true
+                  root.cursorIndex = index
+                  root.expandedControlCursorIndex = controlIndex
+                }
                 onExpandToggled: {
                   root.toggleRowExpansion(rowKind, entityId, roomDeviceId,
                                           expanded, roomPinned)

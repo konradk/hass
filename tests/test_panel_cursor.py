@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise real Qt hover events while keyboard navigation scrolls the panel."""
+"""Exercise keyboard selection, wheel scrolling and clicks through QtTest."""
 
 from qml_demo import run_demo
 
@@ -25,6 +25,7 @@ Item {
 
 QML = """
 import QtQuick
+import QtQuick.Controls
 import QtTest
 import Quickshell
 import qs.Ui as Ui
@@ -43,8 +44,17 @@ ShellRoot {
   }
 
   property int step: 0
+  property point pointer
   function check(condition, message) {
     if (!condition) throw new Error(message)
+  }
+  function findControl(item, type) {
+    if (item instanceof type) return item
+    for (const child of item.children) {
+      const control = findControl(child, type)
+      if (control) return control
+    }
+    return null
   }
   Timer {
     running: true
@@ -80,10 +90,52 @@ ShellRoot {
           const selector = panel.currentRow().climate.activeSelectors[index]
           events.mouseMove(selector, 30, selector.height - 8, 1, Qt.NoButton, Qt.NoModifier)
           test.check(panel.expandedControlCursorIndex === index, "hover selector " + index)
-        } else {
+          if (test.step === 14) {
+            events.mouseClick(selector, 30, selector.height - 8, Qt.LeftButton, Qt.NoModifier, 1)
+            test.check(selector.popupOpen && panel.expandedControlCursorIndex === index,
+                       "click must keep the selector cursor")
+            events.keyClick(Qt.Key_Escape, Qt.NoModifier, 1)
+          }
+        } else if (test.step === 16) {
           events.mouseMove(panel.currentRow(), 80, 20, 1, Qt.NoButton, Qt.NoModifier)
           test.check(panel.cursorIndex === 10 && panel.expandedControlCursorIndex === -1,
                      "hover returns to thermostat body")
+          panel.close()
+        } else if (test.step === 17) {
+          panel.open()
+        } else if (test.step === 18) {
+          const lock = panel.currentRow().parent.children[2]
+          test.pointer = lock.mapToItem(panel, 80, 18)
+          events.mouseMove(lock, 80, 18, 1, Qt.NoButton, Qt.NoModifier)
+          test.check(panel.currentRow() === lock, "select lock before wheel scroll")
+          events.mouseWheel(lock, 80, 18, Qt.NoButton, Qt.NoModifier, 0, -240, 1)
+        } else if (test.step === 19) {
+          const lamp = panel.currentRow().parent.children[6]
+          if (test.findControl(panel, ScrollView).contentItem.moving) return
+          test.check(lamp.bodyHovered, "wheel should put lamp under stationary pointer")
+          test.check(panel.cursorIndex === 2, "scrolling alone should preserve selection")
+          events.mouseClick(panel, test.pointer.x, test.pointer.y, Qt.LeftButton, Qt.NoModifier, 1)
+        } else if (test.step === 20) {
+          test.check(panel.expandedEntityId === "light.kitchen_pendant", "lamp didn't expand")
+          events.keyClick(Qt.Key_Return, Qt.NoModifier, 1)
+          test.check(!hass.pendingToggles["lock.garage_side_door"], "Enter targeted the old lock")
+          test.check(panel.currentRow().entityId === "light.kitchen_pendant", "click didn't select lamp")
+        } else if (test.step === 21) {
+          test.check(hass.states["lock.garage_side_door"].state === "locked", "lock changed")
+          if (hass.states["light.kitchen_pendant"].state !== "off") return
+          const lamp = panel.currentRow()
+          const arrow = test.findControl(lamp, Ui.PanelActionButton)
+          events.keyClick(Qt.Key_Up, Qt.NoModifier, 1)
+          events.mouseClick(arrow, 10, 10, Qt.LeftButton, Qt.NoModifier, 1)
+          test.check(panel.currentRow() === lamp && !lamp.expanded, "chevron didn't select lamp")
+        } else if (test.step === 22) {
+          const lamp = panel.currentRow()
+          const toggle = test.findControl(lamp, Ui.ToggleSwitch)
+          events.keyClick(Qt.Key_Up, Qt.NoModifier, 1)
+          events.mouseClick(toggle, 10, 10, Qt.LeftButton, Qt.NoModifier, 1)
+          test.check(panel.currentRow() === lamp, "switch didn't select lamp")
+        } else {
+          if (hass.states["light.kitchen_pendant"].state !== "on") return
           console.log("CURSOR_TEST_OK")
           Qt.quit()
         }
@@ -104,9 +156,11 @@ def main():
         "media_player.living_room_tv", "scene.living_room_movie_night", "cover.living_room_blinds",
         "light.kitchen_pendant", "switch.kitchen_coffee_maker", "sensor.kitchen_temperature",
         "cover.garage_door", "climate.living_room_thermostat",
+        "input_boolean.kitchen_guest_mode", "humidifier.kitchen_humidifier",
+        "camera.garage_driveway", "binary_sensor.garage_motion",
     ]
     if run_demo(QML, "CURSOR_TEST", favorites=favorites, window=WINDOW) is not None:
-        print("Keyboard scrolling and mouse hover passed")
+        print("Keyboard navigation, wheel scrolling and mouse selection passed")
 
 
 if __name__ == "__main__":
