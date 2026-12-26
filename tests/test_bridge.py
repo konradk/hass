@@ -243,6 +243,39 @@ def test_read_only_dashboard_import():
         server.stop()
 
 
+def test_dashboard_rows_and_paths():
+    print("dashboards: conditional rows and stable explicit view paths")
+    server = FakeHA()
+    bridge = BridgeProc()
+    try:
+        conditions = [{"entity": "binary_sensor.predicate", "state": "on"}]
+        server.dashboard_configs[None] = {"views": [
+            {"cards": [{"type": "entities", "entities": [
+                {"type": "conditional", "conditions": conditions,
+                 "row": {"entity": "light.office"}},
+                {"type": "conditional", "conditions": conditions, "row": "switch.desk"},
+                {"type": "conditional", "conditions": conditions, "row": "light.*"},
+                {"type": "custom:other", "row": "sensor.unrelated"}]}]},
+            {"path": "0"}, {"path": "0-2"},
+            {"path": "room"}, {"path": "room"}, {"path": "room-2"},
+        ]}
+        bridge.send({"op": "config", "url": server.url, "token": "test-auth", "generation": 7})
+        bridge.wait_for(lambda e: e.get("phase") == "connected")
+        bridge.send({"op": "dashboard", "generation": 7, "requestId": 1, "urlPath": ""})
+        reply = bridge.wait_for(lambda e: e.get("requestId") == 1, budget=3) or {}
+        views = reply.get("views", [])
+        check("conditional rows import explicit entities and skip predicates",
+              views and views[0]["entityIds"] == ["light.office", "switch.desk"], views)
+        paths = [view["path"] for view in views]
+        check("positional fallbacks preserve later explicit paths",
+              paths[:3] == ["0-3", "0", "0-2"], paths)
+        check("duplicate suffixes preserve later explicit paths",
+              paths[3:] == ["room", "room-3", "room-2"], paths)
+    finally:
+        bridge.stop()
+        server.stop()
+
+
 def test_dashboard_failures_are_local():
     print("dashboards: malformed configurations and timeouts leave controls available")
     server = FakeHA(fail_requests=["lovelace/dashboards/list"])
@@ -1075,6 +1108,7 @@ def test_demo_needs_no_server():
 def main():
     for test in (test_live_happy_path,
                  test_read_only_dashboard_import,
+                 test_dashboard_rows_and_paths,
                  test_dashboard_failures_are_local,
                  test_rejected_service_call_is_reported,
                  test_reports_the_unit_system,

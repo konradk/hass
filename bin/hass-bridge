@@ -297,6 +297,33 @@ def section_title(section, index, token):
     return title or "Section %d" % (index + 1)
 
 
+def dashboard_view_paths(source, token):
+    # Reserve the first occurrence of every explicit path before assigning
+    # positional fallbacks or suffixes. These paths identify saved imports.
+    paths = []
+    owners = {}
+    for index, view in enumerate(source):
+        if not isinstance(view, dict):
+            raise ValueError
+        path = view.get("path")
+        if (not isinstance(path, str) or len(path) > 255 or (token and token in path)
+                or not re.fullmatch(r"[a-zA-Z0-9_.-]+", path) or path in (".", "..")):
+            path = str(index)
+        else:
+            owners.setdefault(path, index)
+        paths.append(path)
+
+    for index, base in enumerate(paths):
+        path = base
+        suffix = 2
+        while path in owners and owners[path] != index:
+            path = base[:251] + "-" + str(suffix)
+            suffix += 1
+        owners[path] = index
+        paths[index] = path
+    return paths
+
+
 def dashboard_views(result, token):
     if not isinstance(result, dict):
         raise ValueError
@@ -319,6 +346,9 @@ def dashboard_views(result, token):
             for key, child in value.items():
                 if key in CARD_FIELDS or (field == "sub_button" and key in ("main", "bottom")):
                     collect(child, ids, key, depth + 1)
+                elif (key == "row" and value.get("type") == "conditional"
+                      and isinstance(child, (str, dict))):
+                    collect(child, ids, "entity", depth + 1)
                 elif (field in ACTION_FIELDS and key in ("service_data", "data")
                       and isinstance(child, dict)):
                     collect(child.get("entity_id"), ids, "entity_id", depth + 1)
@@ -334,22 +364,10 @@ def dashboard_views(result, token):
             ids[value] = None
 
     views = []
-    paths = set()
+    paths = dashboard_view_paths(source, token)
     view_refs = section_refs = section_count = 0
     for index, view in enumerate(source):
-        if not isinstance(view, dict):
-            raise ValueError
-        path = view.get("path")
-        if (not isinstance(path, str) or len(path) > 255 or (token and token in path)
-                or not re.fullmatch(r"[a-zA-Z0-9_.-]+", path) or path in (".", "..")):
-            path = str(index)
-        base = path
-        suffix = 2
-        while path in paths:
-            path = base[:251] + "-" + str(suffix)
-            suffix += 1
-        paths.add(path)
-        item = {"path": path, "title": dashboard_title(
+        item = {"path": paths[index], "title": dashboard_title(
             view.get("title"), "View %d" % (index + 1), token)}
         if view.get("subview") is True:
             item["subview"] = True
