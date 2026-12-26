@@ -273,6 +273,8 @@ def test_dashboard_rows_and_paths():
             {"path": long_path}, {"path": long_path},
             {"path": "~d~2~room"}, {"path": "~p~0"}, {"path": long_path + "x"},
             {"path": "~i~0"},
+            {"path": "001"}, {"path": "128"}, {"path": "2026"}, {"path": "127"},
+            {"path": "x" * 252 + "-2"}, {"path": "room-128"}, {"path": "room-129"},
         ])
         bridge.send({"op": "dashboard", "generation": 7, "requestId": 2, "urlPath": ""})
         updated = bridge.wait_for(lambda e: e.get("requestId") == 2, budget=3) or {}
@@ -283,7 +285,10 @@ def test_dashboard_rows_and_paths():
         check("duplicate keys retain the complete source path",
               paths[6:8] == [long_path, "~d~2~" + long_path], paths)
         check("invalid source paths cannot impersonate reserved identities",
-              paths[8:] == ["~i~8", "~i~9", "~i~10", "~i~11"], paths)
+              paths[8:12] == ["~i~8", "~i~9", "~i~10", "~i~11"], paths)
+        check("preserves explicit paths that older previews could never generate",
+              paths[12:] == ["001", "128", "2026", "~p~127", "x" * 252 + "-2",
+                             "~p~room-128", "room-129"], paths)
     finally:
         bridge.stop()
         server.stop()

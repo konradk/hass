@@ -316,10 +316,14 @@ def dashboard_view_paths(source, token):
         # Neither kind of import should take over an ambiguous legacy tab.
         occurrences[path] = count = occurrences.get(path, 0) + 1
         base, _, suffix = path.rpartition("-")
+        # Older previews used str(index), or base[:251] + "-" + str(n).
+        positional = re.fullmatch(r"0|[1-9][0-9]{0,2}", path) and int(path) < 128
+        suffixed = (base not in ("", ".", "..") and len(base) <= 251
+                    and suffix.isdecimal() and not suffix.startswith("0")
+                    and 2 <= int(suffix) <= 128)
         if count > 1:
             paths.append(f"~d~{count}~{path}")
-        elif path.isdecimal() or (base and suffix.isdecimal()
-                                  and not suffix.startswith("0") and 2 <= int(suffix) <= 128):
+        elif positional or suffixed:
             paths.append("~p~" + path)
         else:
             paths.append(path)
