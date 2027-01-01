@@ -355,34 +355,77 @@ Panel {
 
         // ---------- area tabs ----------
         // ButtonGroup is a Row and does not wrap, so it scrolls instead of
-        // pushing chips off the panel edge.
-        ScrollView {
+        // pushing chips off the panel edge. A plain mouse wheel only reports
+        // vertical movement, which a horizontal Flickable ignores, so either
+        // axis is mapped onto contentX here.
+        Flickable {
+          id: tabScroller
           width: parent.width
           visible: root.tabs.length > 1 && root.hasDevices
           implicitHeight: tabGroup.implicitHeight
+          contentWidth: tabGroup.implicitWidth
+          contentHeight: height
+          flickableDirection: Flickable.HorizontalFlick
+          boundsBehavior: Flickable.StopAtBounds
           clip: true
-          ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-          ScrollBar.vertical.policy: ScrollBar.AlwaysOff
 
-        ButtonGroup {
-          id: tabGroup
-          // The panel owns the cursor, so this is not its own Tab stop.
-          focusable: false
-          foreground: root.fg
-          fontFamily: root.family
-          fontSize: Style.font.caption
-          options: root.tabs.map(function(tab) {
-            return { value: tab.id, label: tab.title }
-          })
-          value: root.serviceReady ? root.hass.effectiveTab : "favorites"
-          onChanged: function(value) {
-            if (!root.serviceReady) return
-            root.hass.setActiveTab(value)
-            root.cursorIndex = 0
-            root.expandedControlCursorIndex = -1
-            root.expandedEntityId = ""
+          function scrollTo(x) {
+            contentX = Math.max(0, Math.min(Math.max(0, contentWidth - width), x))
           }
-        }
+
+          // Keyboard switching and a restored tab can select a chip that is
+          // off screen.
+          function revealSelected() {
+            for (var i = 0; i < tabGroup.children.length; i++) {
+              var chip = tabGroup.children[i]
+              if (chip.selected !== true) continue
+              if (chip.x < contentX) scrollTo(chip.x)
+              else if (chip.x + chip.width > contentX + width)
+                scrollTo(chip.x + chip.width - width)
+              return
+            }
+          }
+
+          onContentWidthChanged: Qt.callLater(revealSelected)
+          onWidthChanged: Qt.callLater(revealSelected)
+          onVisibleChanged: if (visible) Qt.callLater(revealSelected)
+
+          WheelHandler {
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            orientation: Qt.Vertical | Qt.Horizontal
+            target: null
+            onWheel: function(event) {
+              var pixels = Math.abs(event.pixelDelta.x) > Math.abs(event.pixelDelta.y)
+                ? event.pixelDelta.x : event.pixelDelta.y
+              var angle = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
+                ? event.angleDelta.x : event.angleDelta.y
+              var delta = pixels * Style.touchpadScrollFactor
+                || angle / 120 * Style.space(60)
+              tabScroller.scrollTo(tabScroller.contentX - delta)
+              event.accepted = true
+            }
+          }
+
+          ButtonGroup {
+            id: tabGroup
+            // The panel owns the cursor, so this is not its own Tab stop.
+            focusable: false
+            foreground: root.fg
+            fontFamily: root.family
+            fontSize: Style.font.caption
+            options: root.tabs.map(function(tab) {
+              return { value: tab.id, label: tab.title }
+            })
+            value: root.serviceReady ? root.hass.effectiveTab : "favorites"
+            onValueChanged: Qt.callLater(tabScroller.revealSelected)
+            onChanged: function(value) {
+              if (!root.serviceReady) return
+              root.hass.setActiveTab(value)
+              root.cursorIndex = 0
+              root.expandedControlCursorIndex = -1
+              root.expandedEntityId = ""
+            }
+          }
         }
 
         // With tabs on screen the group already names the section.
